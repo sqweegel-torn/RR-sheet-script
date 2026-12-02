@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Ravens Reach → Sheet (manual, read-only)
 // @namespace    rr-tracker
-// @version      3.11
+// @version      3.12
 // @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you.
 // @match        https://ravensreach.online/*
 // @updateURL    https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
@@ -301,14 +301,22 @@
     });
     return out;
   }
-  function parseEvents(lines) {
+  function parseEvents(lines0) {
+    // newer notices put it all on one line: "02/12/26 - 20:25The raid on …"; bring them to the usual date / time / message lines
+    const lines = [];
+    lines0.forEach(l => {
+      const q = /^(\d{2})\/(\d{2})\/(\d{2}|\d{4})\s*[-–]\s*(\d{2}):(\d{2})(?::(\d{2}))?\s*(.*)$/.exec(l);
+      if (!q) { lines.push(l); return; }
+      lines.push(q[1] + '/' + q[2] + '/' + (q[3].length === 2 ? '20' + q[3] : q[3]), q[4] + ':' + q[5] + ':' + (q[6] || '00'));
+      if (q[7]) lines.push(q[7]);
+    });
     const out = [], seen = {};
     for (let i = 0; i + 2 < lines.length; i++) {
-      const d = lines[i].match(/^(\d{2})\/(\d{2})\/(\d{4})$/), t = d && lines[i + 1].match(/^(\d{2}):(\d{2}):(\d{2})$/);
+      const d = lines[i].match(/^(\d{2})\/(\d{2})\/(\d{4}|\d{2})$/), t = d && lines[i + 1].match(/^(\d{2}):(\d{2})(?::(\d{2}))?$/);
       if (!t) continue;
       const msg = []; let j = i + 2;
-      while (j < lines.length && lines[j] !== 'View' && !/^\d{2}\/\d{2}\/\d{4}$/.test(lines[j]) && msg.length < 6) msg.push(lines[j++]);
-      const m = msg.join(' ').replace(/\s+/g, ' ').trim(), at = new Date(Date.UTC(+d[3], +d[2] - 1, +d[1], +t[1], +t[2], +t[3])).toISOString();
+      while (j < lines.length && lines[j] !== 'View' && !/^\d{2}\/\d{2}\/(\d{4}|\d{2})$/.test(lines[j]) && msg.length < 6) msg.push(lines[j++]);
+      const m = msg.join(' ').replace(/\s+/g, ' ').trim(), at = new Date(Date.UTC(d[3].length === 2 ? 2000 + +d[3] : +d[3], +d[2] - 1, +d[1], +t[1], +t[2], +(t[3] || 0))).toISOString();
       let e = null, x;
       if ((x = m.match(/^You have returned from (.+?) with (?:Silver )?([\d,]+)(?:\s*,\s*|\s+and\s+)?(.*)$/))) e = { type: 'scout', what: x[1], silver: num(x[2]), items: parseItemList(x[3]) };
       else if ((x = m.match(/^The (.+?) fell\. Your share of the purse is (?:Silver )?([\d,]+)\.?$/))) e = { type: 'hunt_win', what: x[1], silver: num(x[2]), items: [] };
@@ -316,6 +324,12 @@
       else if ((x = m.match(/^The (.+?) broke away and escaped/))) e = { type: 'hunt_escape', what: x[1], silver: 0, items: [] };
       else if ((x = m.match(/^The (.+?) beat the hunting party/))) e = { type: 'hunt_loss', what: x[1], silver: 0, items: [] };
       else if ((x = m.match(/^(\S+) sent you (\d+)x (.+?)\.?$/))) e = { type: 'transfer', what: x[3], silver: 0, from: x[1], items: [{ name: x[3], qty: Number(x[2]) }] };
+      else if (/brought back/i.test(m) && /raid/i.test(m)) {   // "The raid on the Spoils Chest from X brought back 4,996 Silver, 18× Cloudsylt, …"
+        const sp = /from (.+?) brought back (.+?)\.?$/i.exec(m), parts = sp ? sp[2].split(/,\s+/) : [], items = [];
+        let silver = 0;
+        parts.forEach(x => { const q = /^([\d,]+)\s*(?:×|x)?\s+(.+)$/.exec(x.trim()); if (!q) return; if (/^silver$/i.test(q[2])) silver = num(q[1]); else items.push({ name: q[2], qty: num(q[1]) }); });
+        e = { type: 'raid', what: 'Raid spoils · ' + (sp ? sp[1] : '?'), silver, items };
+      }
       else if (/raid/i.test(m)) e = { type: 'raid', what: m.slice(0, 160), silver: 0, items: [] };   // raid notices: format not known yet, stored as text
       if (!e) continue;
       e.at = at; const k = at + e.type + e.what + (e.from || '') + e.silver + JSON.stringify(e.items);

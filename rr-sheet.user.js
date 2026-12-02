@@ -1,9 +1,11 @@
 // ==UserScript==
 // @name         Ravens Reach → Sheet (manual, read-only)
 // @namespace    rr-tracker
-// @version      3.9
+// @version      3.10
 // @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you.
 // @match        https://ravensreach.online/*
+// @updateURL    https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
+// @downloadURL  https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
 // @noframes
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -15,7 +17,7 @@
 // ==/UserScript==
 
 /*  HOW IT WORKS
- *  - Nothing runs by itself. No timers that touch the game, no polling, no requests to ravensreach.online.
+ *  - By default nothing runs by itself: no requests to ravensreach.online, ever. If you tick "Auto" on the little bar, the script re-reads the text on your screen when it changes and sends what is new to YOUR sheet; it still never clicks or acts in the game.
  *  - You open a page (Activities, Sparring, a crafting skill, Inventory…), expand/“Load more” whatever you want
  *    included, then click "Scan page". The script reads the text on screen, works out which page it is, and shows
  *    a preview. Only when you press "Send to sheet" does anything leave the page — to YOUR Apps Script URL.

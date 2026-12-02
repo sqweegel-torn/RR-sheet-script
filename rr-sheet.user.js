@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Ravens Reach → Sheet (manual, read-only)
 // @namespace    rr-tracker
-// @version      3.12
+// @version      3.13
 // @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you.
 // @match        https://ravensreach.online/*
 // @updateURL    https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
@@ -583,6 +583,11 @@
     if (/^notifications$/i.test(main[0] || '') || /notification/i.test(path)) {
       const ev = parseEvents(main);
       if (ev.length) { res.events = ev; res.kinds.push('Notifications · ' + ev.length + ' events'); }
+    }
+    const cli = main.findIndex(l => /^clan log$/i.test(l.trim()));   // My Clan page: only the raid lines of the Clan Log are kept (spoils)
+    if (cli >= 0) {
+      const cr = parseEvents(main.slice(cli + 1)).filter(e => e.type === 'raid');
+      if (cr.length) { res.events = (res.events || []).concat(cr); res.kinds.push('Clan log · ' + cr.length + ' raid lines'); }
     }
     const gl = parseActivityLog(main);
     if (gl) { if (gl.length) { res.gather = gl; res.kinds.push('Activity Log · ' + gl.length + ' gathering rows with items'); } else res.warnings.push('Activity Log found, but no gathering row is expanded. Click the ▾ on some Fished / Foraged / Logged / Hunted rows (the game only shows items on open rows), then scan again.'); }

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Ravens Reach → Sheet (manual, read-only)
 // @namespace    rr-tracker
-// @version      3.15
+// @version      3.16
 // @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you.
 // @match        https://ravensreach.online/*
 // @updateURL    https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
@@ -431,9 +431,12 @@
   function parseRaid(lines) {
     const L = lines.map(x => x.trim()).filter(Boolean);
     const iF = L.findIndex(l => /^feed$/i.test(l));
-    const iS = L.findIndex((l, i) => /^\d+:\d{2}(:\d{2})?$/.test(L[i - 1] || '') && /^[A-Za-z ]{4,20}$/.test(l) && l === l.toUpperCase());
-    if (iF < 0 || iS < 2) return null;
-    const out = { location: L[iS - 2], status: L[iS], timeLeft: L[iS - 1], favorAttacks: null, nodes: [], feed: [] };
+    let iS = L.findIndex((l, i) => i < iF && /^\d+:\d{2}(:\d{2})?$/.test(L[i - 1] || '') && /^[A-Za-z ]{4,20}$/.test(l) && l === l.toUpperCase());
+    const iL = L.findIndex(l => /^last raid$/i.test(l));    // after the raid: "LAST RAID / Location / Victory / MEDIUM / Favor Earned / nodes … FEED" and no timer
+    if (iF < 0 || (iS < 2 && !(iL >= 0 && iL + 3 < iF))) return null;
+    const out = iS >= 2 ? { location: L[iS - 2], status: L[iS], timeLeft: L[iS - 1], favorAttacks: null, nodes: [], feed: [] }
+      : { location: L[iL + 1], status: L[iL + 3], outcome: L[iL + 2], finished: true, timeLeft: '', favorAttacks: null, nodes: [], feed: [] };
+    if (iS < 2) iS = iL + 3;
     let i = iS + 1;
     const fa = /^favor earned(?: in (\d+) attacks?)?$/i.exec(L[i] || ''); if (fa) { if (fa[1]) out.favorAttacks = +fa[1]; i++; }
     const FR = /^(\d+)\s*\/\s*(\d+)$/;
@@ -598,6 +601,11 @@
     const rd = parseRaid(main);
     if (rd) { res.raid = rd; res.kinds.push('Raid · ' + rd.location + ' · ' + rd.status + ' · ' + rd.nodes.length + ' nodes'); }
     const rr = parseRecentRaids(main);
+    if (rr && res.raid && res.raid.finished && rr[0].location === res.raid.location) {   // the key of that raid, so its timeline can be stored under it
+      res.raid.key = ['raid', rr[0].date, rr[0].location, rr[0].duration || '', rr[0].champion || ''].join('|');
+      res.raid.outcome = rr[0].outcome || res.raid.outcome;
+    }
+    if (res.raid && res.raid.finished && main.some(l => /^load more$/i.test(l.trim()))) res.warnings.push('The raid feed has a “Load more” button. Click it (in the game) until the feed is complete (down to “called the raid”), then scan again — the whole timeline of the raid is stored.');
     if (rr) { res.recentRaids = rr; res.kinds.push('Recent raids · ' + rr.length + ' (' + rr.reduce((n, x) => n + x.players.length, 0) + ' player rows)'); }
     const mk = parseMarket(main);
     if (mk && mk.length) { res.market = mk; res.kinds.push('Market · ' + mk.length + ' listings'); }

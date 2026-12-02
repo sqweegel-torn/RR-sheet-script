@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Ravens Reach → Sheet (manual, read-only)
 // @namespace    rr-tracker
-// @version      3.10
+// @version      3.11
 // @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you.
 // @match        https://ravensreach.online/*
 // @updateURL    https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
@@ -421,11 +421,16 @@
     if (iF < 0 || iS < 2) return null;
     const out = { location: L[iS - 2], status: L[iS], timeLeft: L[iS - 1], favorAttacks: null, nodes: [], feed: [] };
     let i = iS + 1;
-    const fa = /^favor earned in (\d+) attacks?$/i.exec(L[i] || ''); if (fa) { out.favorAttacks = +fa[1]; i++; }
+    const fa = /^favor earned(?: in (\d+) attacks?)?$/i.exec(L[i] || ''); if (fa) { if (fa[1]) out.favorAttacks = +fa[1]; i++; }
+    const FR = /^(\d+)\s*\/\s*(\d+)$/;
     while (i + 1 < iF) {
-      const node = { name: L[i], rewards: L[i + 1].split(/\s*,\s*/).filter(Boolean), attacks: null };
+      const node = { name: L[i], rewards: L[i + 1].split(/\s*,\s*/).filter(Boolean), attacks: null, state: '' };
       i += 2;
-      if (/^attack$/i.test(L[i] || '')) { const m = /^(\d+)\s*\/\s*(\d+)$/.exec(L[i + 1] || ''); if (m) { node.attacks = { done: +m[1], need: +m[2] }; i += 2; } }
+      // a node shows "Attack 2/5" (defenders left), "Pillage 32/50" (looting), "Pillaged", or nothing at all (still locked)
+      if (/^attack$/i.test(L[i] || '') && FR.test(L[i + 1] || '')) { const m = FR.exec(L[i + 1]); node.attacks = { done: +m[1], need: +m[2] }; node.state = 'Attack ' + m[1] + '/' + m[2]; i += 2; }
+      else if (/^pillage$/i.test(L[i] || '') && FR.test(L[i + 1] || '')) { node.state = 'Pillage ' + L[i + 1].replace(/\s+/g, ''); i += 2; }
+      else if (/^pillaged$/i.test(L[i] || '')) { node.state = 'Pillaged'; i++; }
+      else if (FR.test(L[i] || '')) { node.state = L[i].replace(/\s+/g, ''); i++; }
       out.nodes.push(node);
     }
     if (out.nodes.length) out.nodes[out.nodes.length - 1].champion = true;
@@ -437,9 +442,57 @@
       out.feed.push({ text: L[j], minutesAgo: Math.round(+age[1] * mult) });
       j++;
     }
+    const en = parseRaidEnemies(L, iF);
+    if (en.length) out.enemies = en;
     const c = out.feed.filter(x => /called the raid/i.test(x.text)).pop();
     if (c) { out.calledBy = c.text.replace(/\s+called the raid.*$/i, ''); out.calledMinutesAgo = c.minutesAgo; }
     return out.nodes.length ? out : null;
+  }
+  // Opened node under the feed ("Load more" then node name, rewards, Defenders 0 / 3, "Farmhand 1 / 466 / 466 / Attack / 25" …): the defenders' health and attack, which are fixed numbers worth knowing.
+  function parseRaidEnemies(L, from) {
+    const out = [], lm = L.findIndex((l, i) => i > from && /^load more$/i.test(l));
+    if (lm < 0 || !L[lm + 1]) return out;
+    const node = L[lm + 1], HP = /^([\d,]+)\s*\/\s*([\d,]+)$/;
+    let champ = false;
+    for (let i = lm + 2; i < L.length; i++) {
+      if (/^(chat|pillaged?)$/i.test(L[i])) break;
+      if (/^(defenders|champion)$/i.test(L[i])) { champ = /^champion$/i.test(L[i]); if (HP.test(L[i + 1] || '')) i++; continue; }
+      const m = HP.exec(L[i + 1] || '');
+      if (m && !HP.test(L[i]) && !/^attack$/i.test(L[i])) {
+        const atk = /^attack$/i.test(L[i + 2] || '') && /^[\d,]+$/.test(L[i + 3] || '') ? num(L[i + 3]) : null;
+        out.push({ node, name: L[i], hp: num(m[2]), attack: atk, champion: champ });
+      }
+    }
+    return out;
+  }
+  // Clan → Raids → RECENT RAIDS: per finished raid "Location / 02/12/26 / Victory / DURATION 13:52 / FAVOR 150 / CHAMPION SLAIN BY x / SPOILS … / Attacks Assists Courage" then one row per clan member (name + 3 numbers).
+  function parseRecentRaids(lines) {
+    const L = lines.map(x => x.trim()).filter(Boolean), D = /^(\d{1,2})\/(\d{1,2})\/(\d{2})$/, a = L.findIndex(l => /^recent raids$/i.test(l));
+    if (a < 0) return null;
+    const out = [], p2 = n => ('0' + n).slice(-2);
+    for (let i = a + 1; i < L.length; i++) {
+      if (/^chat$/i.test(L[i])) break;
+      const m = D.exec(L[i + 1] || '');
+      if (!m || D.test(L[i])) continue;
+      const r = { location: L[i], date: '20' + m[3] + '-' + p2(m[2]) + '-' + p2(m[1]), outcome: L[i + 2] || '', players: [] };
+      let j = i + 3;
+      for (; j < L.length; j++) {
+        const t = L[j];
+        if (/^chat$/i.test(t)) break;
+        if (/^duration$/i.test(t)) { r.duration = L[++j]; continue; }
+        if (/^favor$/i.test(t)) { r.favor = num(L[++j]); continue; }
+        if (/^champion slain by$/i.test(t)) { r.champion = L[++j]; continue; }
+        if (/^spoils$/i.test(t)) { const sp = []; while (j + 1 < L.length && !/^attacks$/i.test(L[j + 1]) && !/^chat$/i.test(L[j + 1]) && !D.test(L[j + 2] || '')) sp.push(L[++j]); r.spoils = sp.join(', '); continue; }
+        if (/^attacks$/i.test(t) && /^assists$/i.test(L[j + 1] || '') && /^courage$/i.test(L[j + 2] || '')) {
+          j += 3;
+          while (j + 3 < L.length + 0 && !isNum(L[j]) && isNum(L[j + 1]) && isNum(L[j + 2]) && isNum(L[j + 3])) { r.players.push({ name: L[j], attacks: num(L[j + 1]), assists: num(L[j + 2]), courage: num(L[j + 3]) }); j += 4; }
+          j--; break;
+        }
+        if (D.test(L[j + 1] || '') && !D.test(t)) { j--; break; }   // next raid starts here
+      }
+      out.push(r); i = j;
+    }
+    return out.length ? out : null;
   }
   // Market (Buy tab): "Name qty price View" for stackable items; equipment is "Name stat stat price Buy Sold by X" (stats ignored, seller never kept).
   function parseMarket(lines) {
@@ -525,6 +578,8 @@
     if (rl) { res.raidLocations = rl; res.kinds.push('Raid locations · ' + rl.length); }
     const rd = parseRaid(main);
     if (rd) { res.raid = rd; res.kinds.push('Raid · ' + rd.location + ' · ' + rd.status + ' · ' + rd.nodes.length + ' nodes'); }
+    const rr = parseRecentRaids(main);
+    if (rr) { res.recentRaids = rr; res.kinds.push('Recent raids · ' + rr.length + ' (' + rr.reduce((n, x) => n + x.players.length, 0) + ' player rows)'); }
     const mk = parseMarket(main);
     if (mk && mk.length) { res.market = mk; res.kinds.push('Market · ' + mk.length + ' listings'); }
     const hu = parseHunts(main);
@@ -590,6 +645,7 @@
     if (res.sparring) p.sparring = res.sparring;
     if (res.raidLocations) p.raidLocations = res.raidLocations;
     if (res.raid) p.raid = res.raid;
+    if (res.recentRaids) p.recentRaids = res.recentRaids;
     return p;
   }
   // </parser>
@@ -671,7 +727,8 @@
     if (res.blessings) { out.push('', 'BLESSINGS'); res.blessings.forEach(b => out.push((b.group + ' — ' + b.name + '                        ').slice(0, 34) + b.value)); }
     if (res.sparring) { out.push('', 'SPARRING LOG (' + res.sparring.length + ' rows)'); res.sparring.forEach(x => out.push(x.at.slice(5, 16).replace('T', ' ') + '  vs ' + x.opponent + '  ' + x.sessions + ' sessions  ' + x.gains.map(g => g.stat + ' +' + g.gain).join(', '))); }
     if (res.raidLocations) { out.push('', 'RAID LOCATIONS'); res.raidLocations.forEach(r => out.push(r.name + '  ' + r.minutes + ' min  ' + r.description)); }
-    if (res.raid) { const r = res.raid; out.push('', 'RAID  ' + r.location + ' · ' + r.status + ' · ' + r.timeLeft + (r.favorAttacks != null ? ' · favor in ' + r.favorAttacks + ' attacks' : '')); r.nodes.forEach(n => out.push((n.champion ? '★ ' : '  ') + n.name + (n.attacks ? '  ' + n.attacks.done + '/' + n.attacks.need : '') + '  → ' + n.rewards.join(', '))); r.feed.slice(0, 8).forEach(x => out.push('   feed: ' + x.text + ' (' + x.minutesAgo + ' min ago)')); }
+    if (res.recentRaids) { out.push('', 'RECENT RAIDS'); res.recentRaids.forEach(r => out.push(r.date + '  ' + r.location + ' · ' + r.outcome + (r.duration ? ' · ' + r.duration : '') + (r.favor != null ? ' · favor ' + r.favor : '') + ' · ' + r.players.length + ' players')); }
+    if (res.raid) { const r = res.raid; out.push('', 'RAID  ' + r.location + ' · ' + r.status + ' · ' + r.timeLeft + (r.favorAttacks != null ? ' · favor in ' + r.favorAttacks + ' attacks' : '')); r.nodes.forEach(n => out.push((n.champion ? '★ ' : '  ') + n.name + (n.state ? '  ' + n.state : '') + '  → ' + n.rewards.join(', '))); r.feed.slice(0, 8).forEach(x => out.push('   feed: ' + x.text + ' (' + x.minutesAgo + ' min ago)')); }
     if (res.toolTiers) { out.push('', 'TOOL TIERS (from the Toolset panel)'); Object.keys(res.toolTiers).forEach(k => out.push((k + '              ').slice(0, 15) + 'T' + res.toolTiers[k])); }
     if (res.events) { out.push('', 'EVENTS (' + res.events.length + ')'); res.events.slice(0, 60).forEach(e => out.push(e.at.slice(5, 16).replace('T', ' ') + '  ' + e.type + '  ' + e.what + (e.silver ? '  ' + e.silver + ' silver' : '') + (e.items.length ? '  ' + e.items.map(i => i.qty + '× ' + i.name).join(', ') : ''))); }
     if (res.gather) { out.push('', 'GATHERING (' + res.gather.length + ' rows)'); res.gather.slice(0, 60).forEach(g => out.push(g.at.slice(5, 16).replace('T', ' ') + '  ' + g.skill + '  courage ' + g.courage + '  ' + (g.items.length ? g.items.map(i => i.qty + '× ' + i.name).join(', ') : 'nothing found'))); }
@@ -726,7 +783,7 @@
       }
       const row = h('div', 'margin-top:6px');
       const b = (t, fn, st) => { const x = h('button', st || S.btn, t); x.onclick = fn; row.appendChild(x); return x; };
-      const canSend = player && (res.skills || res.stats || res.recipes || res.items || res.equipment || res.toolTiers || res.toolCap || res.homestead || res.blessings || res.sparring || res.raidLocations || res.raid || res.events || res.hunts || res.gather || res.market || (res.profile && res.profile.level != null));
+      const canSend = player && (res.skills || res.stats || res.recipes || res.items || res.equipment || res.toolTiers || res.toolCap || res.homestead || res.blessings || res.sparring || res.raidLocations || res.raid || res.recentRaids || res.events || res.hunts || res.gather || res.market || (res.profile && res.profile.level != null));
       const sb = b('Send to sheet', () => {
         sb.disabled = true;
         const pl = buildPayload(res, player);
@@ -756,7 +813,7 @@
     if (inflight) { autoSoon(5000); return; }                          // never start a new upload while the last one is still being saved
     const res = analyze(readPage(false), location.pathname, '');
     const player = (res.profile && res.profile.name) || get(K.player);
-    if (!player || !(res.skills || res.stats || res.recipes || res.items || res.equipment || res.toolTiers || res.toolCap || res.homestead || res.blessings || res.sparring || res.raidLocations || res.raid || res.events || res.hunts || res.gather || res.market)) { setMsg(player ? 'Auto: nothing to read on this page' : 'Auto: player name not found (⚙)'); return; }
+    if (!player || !(res.skills || res.stats || res.recipes || res.items || res.equipment || res.toolTiers || res.toolCap || res.homestead || res.blessings || res.sparring || res.raidLocations || res.raid || res.recentRaids || res.events || res.hunts || res.gather || res.market)) { setMsg(player ? 'Auto: nothing to read on this page' : 'Auto: player name not found (⚙)'); return; }
     const pl = buildPayload(res, player), sig = JSON.stringify(Object.assign({}, pl, { capturedAt: 0, page: 0 }));
     if (sig === lastSig) return;
     const wait = 10000 - (Date.now() - lastAt);

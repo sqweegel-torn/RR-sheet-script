@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Ravens Reach → Sheet (manual, read-only)
 // @namespace    rr-tracker
-// @version      3.16
+// @version      3.17
 // @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you.
 // @match        https://ravensreach.online/*
 // @updateURL    https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
@@ -461,6 +461,7 @@
     }
     const en = parseRaidEnemies(L, iF);
     if (en.length) out.enemies = en;
+    if (en.pillage) out.pillage = en.pillage;
     const c = out.feed.filter(x => /called the raid/i.test(x.text)).pop();
     if (c) { out.calledBy = c.text.replace(/\s+called the raid.*$/i, ''); out.calledMinutesAgo = c.minutesAgo; }
     return out.nodes.length ? out : null;
@@ -472,7 +473,7 @@
     const node = L[lm + 1], HP = /^([\d,]+)\s*\/\s*([\d,]+)$/;
     let champ = false;
     for (let i = lm + 2; i < L.length; i++) {
-      if (/^(chat|pillaged?)$/i.test(L[i])) break;
+      if (/^(chat|pillaged?)$/i.test(L[i])) { const pm = /^pillaged?$/i.test(L[i]) ? HP.exec(L[i + 1] || '') : null; if (pm) out.pillage = { node, done: num(pm[1]), need: num(pm[2]) }; break; }
       if (/^(defenders|champion)$/i.test(L[i])) { champ = /^champion$/i.test(L[i]); if (HP.test(L[i + 1] || '')) i++; continue; }
       const m = HP.exec(L[i + 1] || '');
       if (m && !HP.test(L[i]) && !/^attack$/i.test(L[i])) {

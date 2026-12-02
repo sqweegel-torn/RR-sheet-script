@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Ravens Reach → Sheet (manual, read-only)
 // @namespace    rr-tracker
-// @version      3.14
+// @version      3.15
 // @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you.
 // @match        https://ravensreach.online/*
 // @updateURL    https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
@@ -496,7 +496,7 @@
         if (/^duration$/i.test(t)) { r.duration = L[++j]; continue; }
         if (/^favor$/i.test(t)) { r.favor = num(L[++j]); continue; }
         if (/^champion slain by$/i.test(t)) { r.champion = L[++j]; continue; }
-        if (/^spoils$/i.test(t)) { const sp = []; while (j + 1 < L.length && !/^attacks$/i.test(L[j + 1]) && !/^chat$/i.test(L[j + 1]) && !D.test(L[j + 2] || '')) sp.push(L[++j]); const tx = sp.join(' '), it = []; tx.replace(/([^×]+?)\s*[×x]\s*([\d,]+)/g, (_m, n, q) => { it.push(/^silver$/i.test(n.trim()) ? q + ' Silver' : q + '× ' + n.trim()); return ''; }); r.spoils = it.length ? it.join(', ') : tx; continue; }
+        if (/^spoils$/i.test(t)) { const sp = []; while (j + 1 < L.length && !/^attacks$/i.test(L[j + 1]) && !/^chat$/i.test(L[j + 1]) && !D.test(L[j + 2] || '')) sp.push(L[++j]); const it = []; for (let k = 0; k < sp.length; k++) { const one = /^(.+?)\s*[×x]\s*([\d,]+)$/.exec(sp[k]), two = /^[×x]?\s*([\d,]+)$/.exec(sp[k + 1] || ''); if (one && !/^[\d,]+$/.test(one[1])) it.push(/^silver$/i.test(one[1].trim()) ? one[2] + ' Silver' : one[2] + '× ' + one[1].trim()); else if (two && !/^[×x]?\s*[\d,]+$/.test(sp[k])) { it.push(/^silver$/i.test(sp[k]) ? two[1] + ' Silver' : two[1] + '× ' + sp[k]); k++; } } r.spoils = it.length ? it.join(', ') : sp.join(' '); continue; }
         if (/^attacks$/i.test(t) && /^assists$/i.test(L[j + 1] || '') && /^courage$/i.test(L[j + 2] || '')) {
           j += 3;
           while (j + 3 < L.length + 0 && !isNum(L[j]) && isNum(L[j + 1]) && isNum(L[j + 2]) && isNum(L[j + 3])) { r.players.push({ name: L[j], attacks: num(L[j + 1]), assists: num(L[j + 2]), courage: num(L[j + 3]) }); j += 4; }

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Ravens Reach → Sheet (manual, read-only)
 // @namespace    rr-tracker
-// @version      3.19
-// @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you.
+// @version      3.20
+// @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you. New in 3.20: it can also keep a copy of the game's own responses that already reach your browser (passive, read-only) so details no longer need to be expanded.
 // @match        https://ravensreach.online/*
 // @updateURL    https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
 // @downloadURL  https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
@@ -12,6 +12,8 @@
 // @grant        GM_xmlhttpRequest
 // @grant        GM_setClipboard
 // @grant        GM_registerMenuCommand
+// @grant        unsafeWindow
+// @run-at       document-start
 // @connect      script.google.com
 // @connect      script.googleusercontent.com
 // ==/UserScript==
@@ -22,8 +24,117 @@
  *    included, then click "Scan page". The script reads the text on screen, works out which page it is, and shows
  *    a preview. Only when you press "Send to sheet" does anything leave the page — to YOUR Apps Script URL.
  *  - It never clicks buttons in the game. Your game login/cookies are never read or sent.
+ *  - API recorder (3.20): from page load it only LISTENS to what the game's own page already receives from its own server
+ *    (fetch / XHR / WebSocket replies). It adds no request, clicks nothing, and changes nothing the page sees. Tokens, cookies and
+ *    e-mails are blanked. The copy stays in your browser until you press "Send API" (to YOUR sheet, tab ApiRaw).
  */
-(function () {
+/* ===== PASSIVE API RECORDER (v3.20) =====
+ * Runs at document-start. It only LISTENS to responses the game page already receives (fetch, XHR, WebSocket messages):
+ * it adds no requests, clicks nothing and never changes what the page gets. Same-origin only. Nothing leaves the page
+ * until you press "Send API" on the panel. Secrets (tokens, cookies, e-mails…) are blanked before anything is stored. */
+const RRAPI = (function () {
+  const MAXN = 120, MAXBODY = 45000, MAXTOTAL = 700000, MAXWS = 40;
+  const W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+  const BADKEY = /token|secret|passw|auth|session|cookie|csrf|xsrf|jwt|api[_-]?key|e-?mail|^ip$/i;
+  let buf = [], saveT = 0, wsCount = 0;
+  try { buf = JSON.parse(GM_getValue('rr_api', '[]')) || []; } catch (e) { buf = []; }
+  const enabled = () => GM_getValue('rr_api_on', true);
+  const total = () => buf.reduce((a, x) => a + (x.b ? x.b.length : 0), 0);
+  const persist = () => { clearTimeout(saveT); saveT = setTimeout(() => { try { GM_setValue('rr_api', JSON.stringify(buf)); } catch (e) { } }, 1200); };
+  function hash(s) { let a = 5381; for (let i = 0; i < s.length; i++) a = ((a << 5) + a + s.charCodeAt(i)) | 0; return (a >>> 0).toString(36); }
+  function scrub(v, d) {
+    if (d > 10) return '…';
+    if (Array.isArray(v)) return v.slice(0, 500).map(x => scrub(x, d + 1));
+    if (v && typeof v === 'object') { const o = {}; Object.keys(v).forEach(k => { o[k] = BADKEY.test(k) ? '[redacted]' : scrub(v[k], d + 1); }); return o; }
+    return v;
+  }
+  function scrubText(t) { return t.replace(/(csrf|xsrf|token|authenticity|session|secret|password)([^<>\n]{0,40}?)([A-Za-z0-9_\-.=+\/]{20,})/gi, '$1$2[redacted]'); }
+  function add(m, u, s, ct, body) {
+    try {
+      if (!enabled()) return;
+      let url; try { url = new URL(u, location.href); } catch (e) { return; }
+      if (url.host !== location.host) return;                                   // the game's own server only
+      if (/\.(js|mjs|css|map|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|otf|mp3|ogg|mp4|webm)$/i.test(url.pathname)) return;
+      if (m !== 'WS' && !/json|text|xml|html/i.test(ct || '')) return;
+      const q = []; url.searchParams.forEach((v, k) => q.push(k + '=' + (BADKEY.test(k) ? '[redacted]' : String(v).slice(0, 40))));
+      const path = url.pathname + (q.length ? '?' + q.join('&') : '');
+      let b = String(body == null ? '' : body);
+      if (/json/i.test(ct || '') || /^\s*[\[{]/.test(b)) { try { b = JSON.stringify(scrub(JSON.parse(b), 0)); } catch (e) { b = scrubText(b); } } else b = scrubText(b);
+      const size = b.length; if (size > MAXBODY) b = b.slice(0, MAXBODY);
+      const k = hash(m + ' ' + url.pathname + ' ' + b);
+      if (buf.some(x => x.k === k)) return;                                       // exact same response already held
+      buf.push({ k: k, t: new Date().toISOString(), m: m, p: path, s: s || 0, ct: String(ct || '').split(';')[0], n: size, b: b });
+      while (buf.length > MAXN || total() > MAXTOTAL) buf.shift();
+      persist();
+      try { document.dispatchEvent(new Event('rr-api')); } catch (e) { }
+    } catch (e) { }
+  }
+  function hook() {
+    try {
+      const of = W.fetch;
+      if (typeof of === 'function' && !of.__rr) {
+        const nf = function (input, init) {
+          const p = of.apply(this, arguments);
+          try {
+            const m = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+            const u = typeof input === 'string' ? input : (input && input.url) || String(input);
+            p.then(r => { try { const ct = r.headers.get('content-type') || ''; if (!/json|text|xml|html/i.test(ct)) return; r.clone().text().then(t => add(m, u, r.status, ct, t), () => { }); } catch (e) { } }, () => { });
+          } catch (e) { }
+          return p;
+        };
+        nf.__rr = true;
+        W.fetch = (typeof exportFunction === 'function') ? exportFunction(nf, W) : nf;
+      }
+    } catch (e) { }
+    try {
+      const XO = W.XMLHttpRequest && W.XMLHttpRequest.prototype;
+      if (XO && !XO.open.__rr) {
+        const oo = XO.open, os = XO.send;
+        XO.open = function (m, u) { try { this.__rr = { m: String(m || 'GET').toUpperCase(), u: String(u) }; } catch (e) { } return oo.apply(this, arguments); };
+        XO.send = function () {
+          try {
+            const x = this;
+            x.addEventListener('load', function () {
+              try {
+                const i = x.__rr; if (!i) return;
+                const rt = x.responseType; if (rt && rt !== 'text' && rt !== 'json') return;
+                add(i.m, i.u, x.status, x.getResponseHeader('content-type') || '', rt === 'json' ? JSON.stringify(x.response) : x.responseText);
+              } catch (e) { }
+            });
+          } catch (e) { }
+          return os.apply(this, arguments);
+        };
+        XO.open.__rr = true;
+      }
+    } catch (e) { }
+    try {
+      const OW = W.WebSocket;
+      if (typeof OW === 'function' && !OW.__rr) {
+        const NW = function (url, protocols) {
+          const ws = protocols === undefined ? new OW(url) : new OW(url, protocols);
+          try {
+            ws.addEventListener('message', ev => { try { if (typeof ev.data === 'string' && wsCount < MAXWS * 50) { wsCount++; add('WS', String(url).replace(/^ws/i, 'http'), 0, 'application/json', ev.data); } } catch (e) { } });
+          } catch (e) { }
+          return ws;
+        };
+        NW.prototype = OW.prototype; NW.__rr = true;
+        ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED'].forEach(k => { try { NW[k] = OW[k]; } catch (e) { } });
+        W.WebSocket = (typeof exportFunction === 'function') ? exportFunction(NW, W) : NW;
+      }
+    } catch (e) { }
+  }
+  if (enabled()) hook();                                                         // paused = the page is not even touched after a reload
+  return {
+    list: () => buf.slice(),
+    count: () => buf.length,
+    bytes: total,
+    clear: () => { buf = []; try { GM_setValue('rr_api', '[]'); } catch (e) { } try { document.dispatchEvent(new Event('rr-api')); } catch (e) { } },
+    on: () => enabled(),
+    setOn: v => { GM_setValue('rr_api_on', !!v); if (v) hook(); },
+  };
+})();
+
+function rrMain() {
   'use strict';
   const K = { url: 'rr_url', token: 'rr_token', player: 'rr_player', auto: 'rr_auto', hide: 'rr_hide' };
   const get = (k, d = '') => GM_getValue(k, d);
@@ -796,6 +907,40 @@
     return out.join('\n');
   }
 
+  // ---- API recorder window (3.20): preview what the recorder holds, send it to YOUR sheet (tab ApiRaw) or copy it ----
+  function openApi() {
+    const old = document.getElementById('rr-modal'); if (old) old.remove();
+    const modal = h('div', S.box + 'top:5%;left:50%;transform:translateX(-50%);width:520px;max-height:88%;overflow:auto;'); modal.id = 'rr-modal';
+    document.body.appendChild(modal);
+    function paint() {
+      modal.textContent = '';
+      const list = RRAPI.list();
+      modal.appendChild(h('div', 'font-weight:bold;font-size:13px;margin-bottom:4px', 'Game replies kept in this browser · ' + list.length + ' (' + Math.round(RRAPI.bytes() / 1024) + ' KB)'));
+      modal.appendChild(h('div', 'color:#a0aec0;margin-bottom:4px', 'A read-only copy of what the game page already received. Nothing is sent until you press “Send API”. Tokens, cookies and e-mails are blanked.'));
+      const pre = h('div', 'font:11px monospace;white-space:pre;max-height:300px;overflow:auto;background:#111;padding:4px;border-radius:4px;margin-top:4px');
+      pre.textContent = list.length
+        ? list.slice().reverse().map(x => x.t.slice(11, 19) + ' ' + x.m + ' ' + x.s + ' ' + x.p.slice(0, 70) + '  ' + Math.round(x.n / 102.4) / 10 + ' KB').join('\n')
+        : 'Nothing yet. Open Activities, Inventory or a skill page and let it load; the replies show up here.';
+      modal.appendChild(pre);
+      const row = h('div', 'margin-top:6px');
+      const b = (t, fn, st) => { const x = h('button', st || S.btn, t); x.onclick = fn; row.appendChild(x); return x; };
+      const sb = b('Send API', () => {
+        const pl = { type: 'api', player: get(K.player) || '', capturedAt: new Date().toISOString(), api: RRAPI.list() };
+        if (!pl.player) { toast('Set the player name first (⚙).'); return; }
+        sb.disabled = true; send(pl, () => { RRAPI.clear(); modal.remove(); });
+      }, S.main);
+      if (!list.length) { sb.disabled = true; sb.style.opacity = '.5'; }
+      b('Copy JSON', () => { GM_setClipboard(JSON.stringify(RRAPI.list())); toast('Copied ' + list.length + ' replies.'); });
+      b('Clear', () => { RRAPI.clear(); paint(); });
+      b(RRAPI.on() ? 'Pause recording (reload to unhook)' : 'Resume recording', () => { RRAPI.setOn(!RRAPI.on()); paint(); updateApiBtn(); });
+      b('Close', () => modal.remove());
+      modal.appendChild(row);
+    }
+    paint();
+  }
+  function updateApiBtn() { const e = document.getElementById('rr-apibtn'); if (e) e.textContent = 'API ' + RRAPI.count() + (RRAPI.on() ? '' : ' ⏸'); }
+  document.addEventListener('rr-api', updateApiBtn);
+
   function scan() {
     const old = document.getElementById('rr-modal'); if (old) old.remove();
     let force = '';
@@ -902,6 +1047,7 @@
     p.appendChild(h('span', 'font-weight:bold;margin:0 4px', 'RR→Sheet'));
     p.appendChild(b('Scan page', scan, S.main));
     p.appendChild(b('Test', testConnection));
+    const ab = b('API ' + RRAPI.count() + (RRAPI.on() ? '' : ' ⏸'), openApi); ab.id = 'rr-apibtn'; ab.title = 'Read-only copy of the replies the game page already received (3.20). Open it to preview, send to your sheet or copy.'; p.appendChild(ab);
     p.appendChild(b('⚙', settings));
     const ac = document.createElement('input'); ac.type = 'checkbox'; ac.checked = !!get(K.auto, false);
     ac.onchange = () => { set(K.auto, ac.checked); if (ac.checked) autoSoon(500); toast(ac.checked ? 'Auto-scan ON: reads the page when it changes and sends new data.' : 'Auto-scan OFF.'); };
@@ -912,4 +1058,5 @@
   }
   ensurePanel();
   setInterval(ensurePanel, 2000);   // only re-adds the little panel if the page wipes it; no network, no game interaction
-})();
+}
+if (document.body) rrMain(); else document.addEventListener('DOMContentLoaded', rrMain, { once: true });

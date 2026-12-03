@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Ravens Reach → Sheet (manual, read-only)
 // @namespace    rr-tracker
-// @version      3.20
+// @version      3.21
 // @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you. New in 3.20: it can also keep a copy of the game's own responses that already reach your browser (passive, read-only) so details no longer need to be expanded.
 // @match        https://ravensreach.online/*
 // @updateURL    https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
@@ -24,7 +24,7 @@
  *    included, then click "Scan page". The script reads the text on screen, works out which page it is, and shows
  *    a preview. Only when you press "Send to sheet" does anything leave the page — to YOUR Apps Script URL.
  *  - It never clicks buttons in the game. Your game login/cookies are never read or sent.
- *  - API recorder (3.20): from page load it only LISTENS to what the game's own page already receives from its own server
+ *  - API recorder (3.20/3.21): from page load it only LISTENS to what the game's own page already receives from its own server
  *    (fetch / XHR / WebSocket replies). It adds no request, clicks nothing, and changes nothing the page sees. Tokens, cookies and
  *    e-mails are blanked. The copy stays in your browser until you press "Send API" (to YOUR sheet, tab ApiRaw).
  */
@@ -33,7 +33,7 @@
  * it adds no requests, clicks nothing and never changes what the page gets. Same-origin only. Nothing leaves the page
  * until you press "Send API" on the panel. Secrets (tokens, cookies, e-mails…) are blanked before anything is stored. */
 const RRAPI = (function () {
-  const MAXN = 120, MAXBODY = 45000, MAXTOTAL = 700000, MAXWS = 40;
+  const MAXN = 200, MAXBODY = 44000, MAXTOTAL = 900000, MAXWS = 40;
   const W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   const BADKEY = /token|secret|passw|auth|session|cookie|csrf|xsrf|jwt|api[_-]?key|e-?mail|^ip$/i;
   let buf = [], saveT = 0, wsCount = 0;
@@ -49,6 +49,22 @@ const RRAPI = (function () {
     return v;
   }
   function scrubText(t) { return t.replace(/(csrf|xsrf|token|authenticity|session|secret|password)([^<>\n]{0,40}?)([A-Za-z0-9_\-.=+\/]{20,})/gi, '$1$2[redacted]'); }
+  // tRPC batches (/trpc/a,b,c?batch=1) are split into one entry per procedure, and big bodies into parts, so each stays inside one sheet cell.
+  function push(m, path, s, ct, b) {
+    const sig = m + ' ' + path.replace(/ \[part \d+\/\d+\]$/, '');
+    const rid = hash(m + ' ' + path + ' ' + b);
+    const parts = []; for (let o = 0; o < Math.max(1, b.length) && parts.length < 8; o += MAXBODY) parts.push(b.slice(o, o + MAXBODY));
+    parts.forEach((chunk, i) => {
+      const pp = parts.length > 1 ? path + ' [part ' + (i + 1) + '/' + parts.length + ']' : path;
+      const k = hash(m + ' ' + pp + ' ' + chunk);
+      if (buf.some(x => x.k === k)) return;                                     // exact same reply already held
+      buf.push({ k: k, t: new Date().toISOString(), m: m, p: pp, s: s || 0, ct: String(ct || '').split(';')[0], n: b.length, b: chunk, g: sig, r: rid });
+    });
+    // keep only the 2 newest different replies per endpoint (ticks repeat every few seconds); all parts of a reply go together
+    const reps = []; buf.forEach(x => { if (x.g === sig && reps.indexOf(x.r) < 0) reps.push(x.r); });
+    while (reps.length > 2) { const old = reps.shift(); buf = buf.filter(x => !(x.g === sig && x.r === old)); }
+    while (buf.length > MAXN || total() > MAXTOTAL) buf.shift();
+  }
   function add(m, u, s, ct, body) {
     try {
       if (!enabled()) return;
@@ -56,15 +72,22 @@ const RRAPI = (function () {
       if (url.host !== location.host) return;                                   // the game's own server only
       if (/\.(js|mjs|css|map|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|otf|mp3|ogg|mp4|webm)$/i.test(url.pathname)) return;
       if (m !== 'WS' && !/json|text|xml|html/i.test(ct || '')) return;
-      const q = []; url.searchParams.forEach((v, k) => q.push(k + '=' + (BADKEY.test(k) ? '[redacted]' : String(v).slice(0, 40))));
-      const path = url.pathname + (q.length ? '?' + q.join('&') : '');
-      let b = String(body == null ? '' : body);
-      if (/json/i.test(ct || '') || /^\s*[\[{]/.test(b)) { try { b = JSON.stringify(scrub(JSON.parse(b), 0)); } catch (e) { b = scrubText(b); } } else b = scrubText(b);
-      const size = b.length; if (size > MAXBODY) b = b.slice(0, MAXBODY);
-      const k = hash(m + ' ' + url.pathname + ' ' + b);
-      if (buf.some(x => x.k === k)) return;                                       // exact same response already held
-      buf.push({ k: k, t: new Date().toISOString(), m: m, p: path, s: s || 0, ct: String(ct || '').split(';')[0], n: size, b: b });
-      while (buf.length > MAXN || total() > MAXTOTAL) buf.shift();
+      let b = String(body == null ? '' : body), parsed = null;
+      if (/json/i.test(ct || '') || /^\s*[\[{]/.test(b)) { try { parsed = scrub(JSON.parse(b), 0); } catch (e) { parsed = null; } }
+      const trpc = /^\/trpc\//.test(url.pathname) ? url.pathname.slice(6).split(',') : null;
+      if (trpc && Array.isArray(parsed) && parsed.length === trpc.length) {
+        let inp = {}; try { inp = scrub(JSON.parse(url.searchParams.get('input') || '{}'), 0) || {}; } catch (e) { inp = {}; }
+        trpc.forEach((name, i) => {
+          let a = ''; try { a = inp[i] !== undefined ? JSON.stringify(inp[i]) : ''; } catch (e) { a = ''; }
+          if (a === '{"json":null}' || a === '{}') a = '';
+          push(m, '/trpc/' + name + (a ? '?input=' + a.slice(0, 300) : ''), s, ct, JSON.stringify(parsed[i]));
+        });
+      } else {
+        const q = []; url.searchParams.forEach((v, k) => q.push(k + '=' + (BADKEY.test(k) ? '[redacted]' : String(v).slice(0, k === 'input' ? 300 : 40))));
+        const path = url.pathname + (q.length ? '?' + q.join('&') : '');
+        if (parsed !== null) b = JSON.stringify(parsed); else b = scrubText(b);
+        push(m, path, s, ct, b);
+      }
       persist();
       try { document.dispatchEvent(new Event('rr-api')); } catch (e) { }
     } catch (e) { }
@@ -125,7 +148,7 @@ const RRAPI = (function () {
   }
   if (enabled()) hook();                                                         // paused = the page is not even touched after a reload
   return {
-    list: () => buf.slice(),
+    list: () => buf.map(x => ({ k: x.k, t: x.t, m: x.m, p: x.p, s: x.s, ct: x.ct, n: x.n, b: x.b })),
     count: () => buf.length,
     bytes: total,
     clear: () => { buf = []; try { GM_setValue('rr_api', '[]'); } catch (e) { } try { document.dispatchEvent(new Event('rr-api')); } catch (e) { } },

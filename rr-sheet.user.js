@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Ravens Reach → Sheet (manual, read-only)
 // @namespace    rr-tracker
-// @version      3.18
+// @version      3.19
 // @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you.
 // @match        https://ravensreach.online/*
 // @updateURL    https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
@@ -388,6 +388,33 @@
     }
     return out;
   }
+  // Activity Log, scouting rows: "17:42 / Returned from scouting Strandvik / 2 Rewards / Silver / 193 / Brisling / 2". Only rows that are open and whose list adds up are read.
+  // Times are minute-level (the Notifications page has seconds); the receiver skips a trip it already has within 3 minutes.
+  function parseActivityScouts(lines, now) {
+    if (!lines.some(l => /^activity log$/i.test(l))) return null;
+    now = now || new Date();
+    let day = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    const out = [], isT = l => /^\d{2}:\d{2}$/.test(l || ''), isDay = l => /^\d{1,2} [A-Z]{3} \d{4}$/.test(l || '');
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i], d = l.match(/^(\d{1,2}) ([A-Z]{3}) (\d{4})$/);
+      if (/^today$/i.test(l)) day = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+      else if (/^yesterday$/i.test(l)) day = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 1);
+      else if (d && d[2] in MON) day = Date.UTC(+d[3], MON[d[2]], +d[1]);
+      if (!isT(l)) continue;
+      const pl = (lines[i + 1] || '').match(/^Returned from scouting (.+)$/i), sum = (lines[i + 2] || '').match(/^(\d+) rewards?$/i);
+      if (!pl || !sum) continue;
+      let j = i + 3, silver = 0; const items = []; let rows = 0;
+      while (j + 1 < lines.length && !isT(lines[j]) && !isDay(lines[j]) && isNum(String(lines[j + 1]).replace(/^\+/, ''))) {
+        const q = num(String(lines[j + 1]).replace(/^\+/, ''));
+        if (/^silver$/i.test(lines[j])) silver = q; else items.push({ name: lines[j], qty: q });
+        rows++; j += 2;
+      }
+      if (rows !== +sum[1] || !rows) continue;                         // collapsed or partial row: skip
+      const hm = l.split(':');
+      out.push({ type: 'scout', what: pl[1].trim(), silver, items, approx: true, at: new Date(day + (+hm[0]) * 3600000 + (+hm[1]) * 60000).toISOString() });
+    }
+    return out;
+  }
   // Activity Log, sparring rows: "03:15 / Sparred against Unseasoned Thrall / 41 Sessions", and when EXPANDED one block per stat: "Agility / 41 sessions / +191.50".
   function parseSparringLog(lines, now) {
     if (!lines.some(l => /^activity log$/i.test(l))) return null;
@@ -596,6 +623,8 @@
     }
     const gl = parseActivityLog(main);
     if (gl) { if (gl.length) { res.gather = gl; res.kinds.push('Activity Log · ' + gl.length + ' gathering rows with items'); } else res.warnings.push('Activity Log found, but no gathering row is expanded. Click the ▾ on some Fished / Foraged / Logged / Hunted rows (the game only shows items on open rows), then scan again.'); }
+    const asc = parseActivityScouts(main);
+    if (asc && asc.length) { res.events = (res.events || []).concat(asc); res.kinds.push('Activity Log · ' + asc.length + ' scouting trips'); }
     const sp = parseSparringLog(main);
     if (sp && sp.length) { res.sparring = sp; res.kinds.push('Sparring log · ' + sp.length + ' rows'); }
     const rl = parseRaidLocations(main);

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Ravens Reach → Sheet (manual, read-only)
 // @namespace    rr-tracker
-// @version      3.22
+// @version      3.23
 // @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you. New in 3.20+: it can also keep a copy of the game's own responses that already reach your browser (passive, read-only) so details no longer need to be expanded. 3.22: page report + automatic upload (rides on the Auto tick); chat and private messages are never stored.
 // @match        https://ravensreach.online/*
 // @updateURL    https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
@@ -24,6 +24,7 @@
  *    included, then click "Scan page". The script reads the text on screen, works out which page it is, and shows
  *    a preview. Only when you press "Send to sheet" does anything leave the page — to YOUR Apps Script URL.
  *  - It never clicks buttons in the game. Your game login/cookies are never read or sent.
+ *  - 3.23: a slow upload (more than a minute) is no longer reported as a failure; the script asks the receiver whether the save finished.
  *  - 3.22: a page report (what is on each page you open: headings, tables, buttons, text) is kept the same way, and with "Auto" ticked the API copy + page report are uploaded by themselves every few minutes (only when new). Chat, messages, settings and account areas are never stored: only their shape.
  *  - API recorder (3.20/3.21): from page load it only LISTENS to what the game's own page already receives from its own server
  *    (fetch / XHR / WebSocket replies). It adds no request, clicks nothing, and changes nothing the page sees. Tokens, cookies and
@@ -919,10 +920,12 @@ function rrMain() {
     payload.nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
     inflight = true;
     GM_xmlhttpRequest({
-      method: 'POST', url: get(K.url), headers: { 'Content-Type': 'text/plain;charset=utf-8' }, data: JSON.stringify(payload), timeout: 30000,
+      method: 'POST', url: get(K.url), headers: { 'Content-Type': 'text/plain;charset=utf-8' }, data: JSON.stringify(payload), timeout: 60000,
       // Whatever the POST answers (often a confusing 405 after Google's redirect), ask the receiver what really happened.
       onload: () => check(payload.nonce, onDone, quiet),
-      onerror: () => { inflight = false; toast('Could not reach the sheet URL.'); }, ontimeout: () => { inflight = false; toast('Sheet timed out.'); },
+      onerror: () => { inflight = false; toast('Could not reach the sheet URL.'); },
+      // A slow save keeps running on Google's side: ask the receiver (by nonce) instead of reporting a failure.
+      ontimeout: () => check(payload.nonce, onDone, quiet),
     });
   }
 

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Ravens Reach → Sheet (manual, read-only)
 // @namespace    rr-tracker
-// @version      3.21
-// @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you. New in 3.20: it can also keep a copy of the game's own responses that already reach your browser (passive, read-only) so details no longer need to be expanded.
+// @version      3.22
+// @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you. New in 3.20+: it can also keep a copy of the game's own responses that already reach your browser (passive, read-only) so details no longer need to be expanded. 3.22: page report + automatic upload (rides on the Auto tick); chat and private messages are never stored.
 // @match        https://ravensreach.online/*
 // @updateURL    https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
 // @downloadURL  https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
@@ -24,6 +24,7 @@
  *    included, then click "Scan page". The script reads the text on screen, works out which page it is, and shows
  *    a preview. Only when you press "Send to sheet" does anything leave the page — to YOUR Apps Script URL.
  *  - It never clicks buttons in the game. Your game login/cookies are never read or sent.
+ *  - 3.22: a page report (what is on each page you open: headings, tables, buttons, text) is kept the same way, and with "Auto" ticked the API copy + page report are uploaded by themselves every few minutes (only when new). Chat, messages, settings and account areas are never stored: only their shape.
  *  - API recorder (3.20/3.21): from page load it only LISTENS to what the game's own page already receives from its own server
  *    (fetch / XHR / WebSocket replies). It adds no request, clicks nothing, and changes nothing the page sees. Tokens, cookies and
  *    e-mails are blanked. The copy stays in your browser until you press "Send API" (to YOUR sheet, tab ApiRaw).
@@ -36,8 +37,21 @@ const RRAPI = (function () {
   const MAXN = 200, MAXBODY = 44000, MAXTOTAL = 900000, MAXWS = 40;
   const W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   const BADKEY = /token|secret|passw|auth|session|cookie|csrf|xsrf|jwt|api[_-]?key|e-?mail|^ip$/i;
-  let buf = [], saveT = 0, wsCount = 0;
+  // Private areas (chat, messages, account…): only the SHAPE is recorded (key names, counts), never the content. WebSocket messages likewise.
+  const PRIVATE = /chat|messag|inbox|conversation|notif|(^|[./])dm([./]|$)|auth|account|billing|payment|mail|invite|friend|block|passw|setting/i;
+  function meta(v) {
+    try {
+      let d = v; if (d && d.result) d = d.result.data; if (d && d.json !== undefined) d = d.json;
+      if (Array.isArray(d)) return { private: true, kind: 'array', n: d.length, itemKeys: d[0] && typeof d[0] === 'object' ? Object.keys(d[0]).slice(0, 25) : [] };
+      if (d && typeof d === 'object') return { private: true, kind: 'object', keys: Object.keys(d).slice(0, 40) };
+      return { private: true, kind: typeof d };
+    } catch (e) { return { private: true }; }
+  }
+  let buf = [], saveT = 0, wsCount = 0, cb = null; const early = [];
   try { buf = JSON.parse(GM_getValue('rr_api', '[]')) || []; } catch (e) { buf = []; }
+  // anything kept by 3.20 / 3.21 in the old whole-batch format, or from private areas, is dropped on load
+  buf = buf.filter(x => String(x.p).indexOf(',') < 0 && !PRIVATE.test(String(x.p)) && (x.m !== 'WS' || /"private":true/.test(x.b || '')));
+  function note(label) { if (cb) { try { cb(label); } catch (e) { } } else if (early.length < 200) early.push(label); }
   const enabled = () => GM_getValue('rr_api_on', true);
   const total = () => buf.reduce((a, x) => a + (x.b ? x.b.length : 0), 0);
   const persist = () => { clearTimeout(saveT); saveT = setTimeout(() => { try { GM_setValue('rr_api', JSON.stringify(buf)); } catch (e) { } }, 1200); };
@@ -71,21 +85,26 @@ const RRAPI = (function () {
       let url; try { url = new URL(u, location.href); } catch (e) { return; }
       if (url.host !== location.host) return;                                   // the game's own server only
       if (/\.(js|mjs|css|map|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|otf|mp3|ogg|mp4|webm)$/i.test(url.pathname)) return;
+      if (/^\/cdn-cgi\//.test(url.pathname)) return;                            // Cloudflare analytics beacon, not the game
       if (m !== 'WS' && !/json|text|xml|html/i.test(ct || '')) return;
       let b = String(body == null ? '' : body), parsed = null;
       if (/json/i.test(ct || '') || /^\s*[\[{]/.test(b)) { try { parsed = scrub(JSON.parse(b), 0); } catch (e) { parsed = null; } }
       const trpc = /^\/trpc\//.test(url.pathname) ? url.pathname.slice(6).split(',') : null;
-      if (trpc && Array.isArray(parsed) && parsed.length === trpc.length) {
+      if (m === 'WS') {
+        note('ws'); push(m, url.pathname, s, ct, JSON.stringify(meta(parsed)));
+      } else if (trpc && Array.isArray(parsed) && parsed.length === trpc.length) {
         let inp = {}; try { inp = scrub(JSON.parse(url.searchParams.get('input') || '{}'), 0) || {}; } catch (e) { inp = {}; }
         trpc.forEach((name, i) => {
+          note(name);
           let a = ''; try { a = inp[i] !== undefined ? JSON.stringify(inp[i]) : ''; } catch (e) { a = ''; }
           if (a === '{"json":null}' || a === '{}') a = '';
-          push(m, '/trpc/' + name + (a ? '?input=' + a.slice(0, 300) : ''), s, ct, JSON.stringify(parsed[i]));
+          push(m, '/trpc/' + name + (a ? '?input=' + a.slice(0, 300) : ''), s, ct, JSON.stringify(PRIVATE.test(name) ? meta(parsed[i]) : parsed[i]));
         });
       } else {
+        note(trpc ? trpc.join(',') : url.pathname);
         const q = []; url.searchParams.forEach((v, k) => q.push(k + '=' + (BADKEY.test(k) ? '[redacted]' : String(v).slice(0, k === 'input' ? 300 : 40))));
         const path = url.pathname + (q.length ? '?' + q.join('&') : '');
-        if (parsed !== null) b = JSON.stringify(parsed); else b = scrubText(b);
+        if (PRIVATE.test(url.pathname)) b = JSON.stringify(meta(parsed)); else if (parsed !== null) b = JSON.stringify(parsed); else b = scrubText(b);
         push(m, path, s, ct, b);
       }
       persist();
@@ -153,6 +172,9 @@ const RRAPI = (function () {
     bytes: total,
     clear: () => { buf = []; try { GM_setValue('rr_api', '[]'); } catch (e) { } try { document.dispatchEvent(new Event('rr-api')); } catch (e) { } },
     on: () => enabled(),
+    hash: hash,
+    drop: keys => { const k = new Set(keys); buf = buf.filter(x => !k.has(x.k)); persist(); try { document.dispatchEvent(new Event('rr-api')); } catch (e) { } },
+    onCall: f => { cb = f; early.splice(0).forEach(l => { try { f(l); } catch (e) { } }); },
     setOn: v => { GM_setValue('rr_api_on', !!v); if (v) hook(); },
   };
 })();
@@ -945,16 +967,23 @@ function rrMain() {
         ? list.slice().reverse().map(x => x.t.slice(11, 19) + ' ' + x.m + ' ' + x.s + ' ' + x.p.slice(0, 70) + '  ' + Math.round(x.n / 102.4) / 10 + ' KB').join('\n')
         : 'Nothing yet. Open Activities, Inventory or a skill page and let it load; the replies show up here.';
       modal.appendChild(pre);
+      PG.snap();
+      const pgl = PG.list(true);
+      modal.appendChild(h('div', 'font-weight:bold;font-size:13px;margin:8px 0 2px', 'Pages seen · ' + pgl.length));
+      const pre2 = h('div', 'font:11px monospace;white-space:pre;max-height:140px;overflow:auto;background:#111;padding:4px;border-radius:4px');
+      pre2.textContent = pgl.length ? pgl.map(x => x.key + '  ' + (x.kinds.length ? '[' + x.kinds.join('+') + '] ' : '') + Math.round(x.n / 100) / 10 + ' KB · ' + x.apis.length + ' calls').join('\n') : 'Nothing yet.';
+      modal.appendChild(pre2);
       const row = h('div', 'margin-top:6px');
       const b = (t, fn, st) => { const x = h('button', st || S.btn, t); x.onclick = fn; row.appendChild(x); return x; };
-      const sb = b('Send API', () => {
-        const pl = { type: 'api', player: get(K.player) || '', capturedAt: new Date().toISOString(), api: RRAPI.list() };
+      const sb = b('Send API + pages', () => {
+        const api = RRAPI.list(), pgs = PG.list(true);
+        const pl = { type: 'api', player: lastPlayer || get(K.player) || '', capturedAt: new Date().toISOString(), api: api, pages: pgs.map(sendable) };
         if (!pl.player) { toast('Set the player name first (⚙).'); return; }
-        sb.disabled = true; send(pl, () => { RRAPI.clear(); modal.remove(); });
+        sb.disabled = true; send(pl, () => { RRAPI.drop(api.map(x => x.k)); PG.sent(pgs); modal.remove(); });
       }, S.main);
-      if (!list.length) { sb.disabled = true; sb.style.opacity = '.5'; }
-      b('Copy JSON', () => { GM_setClipboard(JSON.stringify(RRAPI.list())); toast('Copied ' + list.length + ' replies.'); });
-      b('Clear', () => { RRAPI.clear(); paint(); });
+      if (!list.length && !pgl.length) { sb.disabled = true; sb.style.opacity = '.5'; }
+      b('Copy JSON', () => { GM_setClipboard(JSON.stringify({ api: RRAPI.list(), pages: PG.list(true).map(sendable) })); toast('Copied ' + list.length + ' replies + ' + pgl.length + ' pages.'); });
+      b('Clear', () => { RRAPI.clear(); PG.clear(); paint(); });
       b(RRAPI.on() ? 'Pause recording (reload to unhook)' : 'Resume recording', () => { RRAPI.setOn(!RRAPI.on()); paint(); updateApiBtn(); });
       b('Close', () => modal.remove());
       modal.appendChild(row);
@@ -963,6 +992,88 @@ function rrMain() {
   }
   function updateApiBtn() { const e = document.getElementById('rr-apibtn'); if (e) e.textContent = 'API ' + RRAPI.count() + (RRAPI.on() ? '' : ' ⏸'); }
   document.addEventListener('rr-api', updateApiBtn);
+
+  // ---- PAGE REPORT (3.22): which pages you open, what is on each, and which game calls each page made. It only reads the screen. ----
+  // Per page it keeps the fullest view seen (text, headings, table headers, tabs, buttons, links, counts) so we can study what is worth storing.
+  // Input values are never read; e-mails are blanked; chat / messages / settings / account pages keep structure only, no text.
+  const PG = (function () {
+    const KEY = 'rr_pages', MAXP = 60;
+    const NOISE = /^(session\.|server\.info|gate\.status|auth\.|chat\.|ws$)/;
+    const NOTEXT = /chat|messag|inbox|setting|account|billing|login|logout|auth|passw|mail|notif|invite/i;
+    const SKIP = '#rr-panel,#rr-modal,#rr-toast,[class*="chat" i],[id*="chat" i],[class*="conversation" i],[class*="inbox" i]';
+    let pages = {}, saveT = 0, actK = '', lastKey = '';
+    try { pages = JSON.parse(GM_getValue(KEY, '{}')) || {}; } catch (e) { pages = {}; }
+    const save = () => { clearTimeout(saveT); saveT = setTimeout(() => { try { GM_setValue(KEY, JSON.stringify(pages)); } catch (e) { } }, 4000); };
+    const clean = t => String(t || '').replace(/\s+/g, ' ').trim();
+    const nseg = t => (/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(t) || /^\d{3,}$/.test(t) || /^[0-9a-f]{16,}$/i.test(t)) ? ':id' : t.toLowerCase();
+    const npath = p0 => '/' + String(p0).split('/').filter(Boolean).map(nseg).join('/');
+    function pageKey() {
+      const q = []; try { new URLSearchParams(location.search).forEach((v, k) => q.push(k + '=' + ((/^\d{4,}$/.test(v) || v.length > 24) ? ':v' : v))); } catch (e) { }
+      const hs = location.hash.length > 1 ? '#' + nseg(location.hash.slice(1, 40)) : '';
+      return npath(location.pathname) + (q.length ? '?' + q.sort().join('&') : '') + hs;
+    }
+    function activeTab() { try { const t = document.querySelector('[role="tab"][aria-selected="true"]'); return t ? clean(t.textContent).slice(0, 30) : ''; } catch (e) { return ''; } }
+    const ensure = k => pages[k] || (pages[k] = { key: k, path: k, visits: 0, apis: [], n: 0, txt: '', h: '', sentH: '', sentAt: 0, t: '' });
+    const uniq = a => Array.from(new Set(a.filter(Boolean)));
+    function structure(root) {
+      const ok = e => !e.closest(SKIP), all = sel => Array.from(root.querySelectorAll(sel)).filter(ok);
+      const links = []; all('a[href]').forEach(a => { try { const u = new URL(a.getAttribute('href'), location.href); if (u.host === location.host) links.push(npath(u.pathname)); } catch (e) { } });
+      return {
+        heads: uniq(all('h1,h2,h3,h4').map(e => clean(e.textContent).slice(0, 80))).slice(0, 40),
+        tables: all('table').slice(0, 12).map(t => ({ h: Array.from(t.querySelectorAll('th')).map(x => clean(x.textContent).slice(0, 30)).slice(0, 20), rows: t.querySelectorAll('tbody tr').length || t.querySelectorAll('tr').length })),
+        tabs: uniq(all('[role="tab"]').map(e => clean(e.textContent).slice(0, 30))).slice(0, 20),
+        btns: uniq(all('button,[role="button"]').map(e => clean(e.textContent).slice(0, 40))).slice(0, 50),
+        links: uniq(links).slice(0, 60),
+        counts: { li: all('li').length, img: all('img').length, inputs: all('input,select,textarea').length },
+      };
+    }
+    function snap() {
+      try {
+        if (!document.body || document.hidden) return;
+        const path = pageKey(), tab = activeTab(), k = path + (tab ? ' ‹' + tab + '›' : '');
+        actK = k;
+        const mn = document.querySelector('main');
+        const root = mn && (mn.innerText || '').length > 300 ? mn : document.body;
+        const hide = Array.from(document.querySelectorAll(SKIP)).filter(e => e !== root && !e.contains(root));
+        const old = hide.map(e => e.style.display); hide.forEach(e => { e.style.display = 'none'; });
+        const priv = NOTEXT.test(location.pathname);
+        let raw = '', info = null;
+        try { if (!priv) raw = root.innerText || ''; info = structure(root); }
+        finally { hide.forEach((e, i) => { e.style.display = old[i]; }); }
+        const lines = raw.split('\n').map(clean).filter(Boolean);
+        const text = lines.filter((l, i) => l !== lines[i - 1]).join('\n').replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '[email]').slice(0, 24000);
+        let kinds = []; if (!priv) { try { kinds = analyze(readPage(), location.pathname, '').kinds || []; } catch (e) { kinds = []; } }
+        const e = ensure(k);
+        const pe = pages[path]; if (pe && pe !== e) pe.apis.forEach(a => { if (e.apis.indexOf(a) < 0 && e.apis.length < 40) e.apis.push(a); });   // calls seen before the tab was known
+        e.path = path; e.title = clean(document.title).slice(0, 80); e.scope = root === document.body ? 'body' : 'main';
+        e.t = new Date().toISOString(); e.kinds = kinds; e.struct = info; e.priv = priv;
+        if (!e.txt || text.length >= e.n * 0.85) { e.txt = text; e.n = text.length; }   // keep the fullest (most expanded) view
+        e.h = RRAPI.hash(e.txt.replace(/\d+/g, '#') + JSON.stringify([info.heads, info.tabs, info.btns, info.tables]));   // numbers/timers alone do not count as a change
+        const ks = Object.keys(pages); if (ks.length > MAXP) ks.sort((a, b) => String(pages[a].t).localeCompare(pages[b].t)).slice(0, ks.length - MAXP).forEach(x => delete pages[x]);
+        save();
+      } catch (e) { }
+    }
+    function tick() {
+      const k = pageKey(); if (k === lastKey) return; lastKey = k; actK = '';   // calls made from now on belong to the new page
+      ensure(k).visits++; save();
+      [1500, 4000, 9000].forEach(ms => setTimeout(() => { if (pageKey() === k) snap(); }, ms));   // let the page finish loading
+    }
+    RRAPI.onCall(label => {
+      if (NOISE.test(label)) return;
+      const e = ensure(actK || pageKey()); if (e.apis.indexOf(label) < 0 && e.apis.length < 40) { e.apis.push(label); save(); }
+    });
+    setInterval(tick, 700);          // only reads the address bar
+    setInterval(snap, 30000);        // refresh the view of the current page
+    setTimeout(tick, 300);
+    return {
+      count: () => Object.keys(pages).filter(k => pages[k].n || pages[k].struct).length,
+      list: all => { const now = Date.now(); return Object.keys(pages).map(k => pages[k]).filter(e => (e.n || e.struct) && (all || e.h !== e.sentH || now - e.sentAt > 6 * 3600e3)).map(e => ({ k: RRAPI.hash(e.key + '|' + e.h), t: e.t, key: e.key, path: e.path, title: e.title, scope: e.scope, kinds: e.kinds || [], visits: e.visits, apis: e.apis, struct: e.struct, n: e.n, txt: e.txt, _h: e.h })); },
+      sent: list => { list.forEach(x => { const e = pages[x.key]; if (e) { e.sentH = x._h; e.sentAt = Date.now(); } }); save(); },
+      clear: () => { pages = {}; try { GM_setValue(KEY, '{}'); } catch (e) { } },
+      snap: snap,
+    };
+  })();
+  const sendable = x => ({ k: x.k, t: x.t, key: x.key, path: x.path, title: x.title, scope: x.scope, kinds: x.kinds, visits: x.visits, apis: x.apis, struct: x.struct, n: x.n, txt: x.txt });
 
   function scan() {
     const old = document.getElementById('rr-modal'); if (old) old.remove();
@@ -1033,12 +1144,13 @@ function rrMain() {
 
   // Auto mode (tick "Auto" on the panel): when the page text changes, read it again by itself and send only if something new was read.
   // It only reads what is on screen: no clicks, no extra requests to the game. Open-item → Needs still needs the Scan window and a tick.
-  let autoT = 0, lastSig = '', lastAt = 0, autoMsg = '';
+  let autoT = 0, lastSig = '', lastAt = 0, autoMsg = '', lastPlayer = '', lastApiAt = Date.now() - 60000;
   function autoScan() {
     if (!get(K.auto, false) || !get(K.url)) return;
     if (inflight) { autoSoon(5000); return; }                          // never start a new upload while the last one is still being saved
     const res = analyze(readPage(false), location.pathname, '');
     const player = (res.profile && res.profile.name) || get(K.player);
+    if (res.profile && res.profile.name) lastPlayer = res.profile.name;
     if (!player || !(res.skills || res.stats || res.recipes || res.items || res.equipment || res.toolTiers || res.toolCap || res.homestead || res.blessings || res.sparring || res.raidLocations || res.raid || res.recentRaids || res.events || res.hunts || res.gather || res.market)) { setMsg(player ? 'Auto: nothing to read on this page' : 'Auto: player name not found (⚙)'); return; }
     const pl = buildPayload(res, player), sig = JSON.stringify(Object.assign({}, pl, { capturedAt: 0, page: 0 }));
     if (sig === lastSig) return;
@@ -1052,6 +1164,25 @@ function rrMain() {
     .observe(document.body, { childList: true, subtree: true, characterData: true });
   setInterval(() => { if (get(K.auto, false)) autoScan(); }, 6000);   // safety net in case the page changes without a visible DOM change
   setTimeout(autoSoon, 2500);
+
+  // Auto-upload of the API copy + page report (rides on the same "Auto" tick). At most once every 3 min, only when something new was captured,
+  // heartbeat calls (bars, server time) at most every 30 min. Same road as everything else: to YOUR Apps Script. Nothing is sent to the game.
+  const QUIET = /^\/trpc\/(session\.|server\.info|gate\.status)/;
+  function autoApi() {
+    try {
+      if (!get(K.auto, false) || inflight || !get(K.url)) return;
+      const player = lastPlayer || get(K.player); if (!player) return;
+      if (Date.now() - lastApiAt < +get('rr_api_every', 180000)) return;
+      const quietOk = Date.now() - (+get('rr_api_quiet', 0)) > 1800000;
+      const api = RRAPI.list().filter(x => quietOk || !QUIET.test(x.p)), pgs = PG.list(false);
+      if (!api.length && !pgs.length) return;
+      lastApiAt = Date.now(); if (quietOk) set('rr_api_quiet', Date.now());
+      const pl = { type: 'api', player: player, capturedAt: new Date().toISOString(), api: api, pages: pgs.map(sendable) };
+      setMsg('Auto: API ' + api.length + ' + pages ' + pgs.length + ' sent ' + new Date().toTimeString().slice(0, 5));
+      send(pl, () => { RRAPI.drop(api.map(x => x.k)); PG.sent(pgs); }, true);
+    } catch (e) { }
+  }
+  setInterval(autoApi, +get('rr_api_tick', 15000));
 
   GM_registerMenuCommand('RR → Sheet: settings', settings);
 
@@ -1070,10 +1201,10 @@ function rrMain() {
     p.appendChild(h('span', 'font-weight:bold;margin:0 4px', 'RR→Sheet'));
     p.appendChild(b('Scan page', scan, S.main));
     p.appendChild(b('Test', testConnection));
-    const ab = b('API ' + RRAPI.count() + (RRAPI.on() ? '' : ' ⏸'), openApi); ab.id = 'rr-apibtn'; ab.title = 'Read-only copy of the replies the game page already received (3.20). Open it to preview, send to your sheet or copy.'; p.appendChild(ab);
+    const ab = b('API ' + RRAPI.count() + (RRAPI.on() ? '' : ' ⏸'), openApi); ab.id = 'rr-apibtn'; ab.title = 'Read-only copy of the replies the game page already received + the page report (3.22). Open it to preview, send to your sheet or copy. With Auto ticked it is uploaded for you every few minutes.'; p.appendChild(ab);
     p.appendChild(b('⚙', settings));
     const ac = document.createElement('input'); ac.type = 'checkbox'; ac.checked = !!get(K.auto, false);
-    ac.onchange = () => { set(K.auto, ac.checked); if (ac.checked) autoSoon(500); toast(ac.checked ? 'Auto-scan ON: reads the page when it changes and sends new data.' : 'Auto-scan OFF.'); };
+    ac.onchange = () => { set(K.auto, ac.checked); if (ac.checked) autoSoon(500); toast(ac.checked ? 'Auto ON: reads the page when it changes and sends new data; the API copy + page report go out every few minutes.' : 'Auto OFF.'); };
     p.appendChild(h('label', 'display:inline-flex;align-items:center;gap:3px;margin-left:6px;color:#e2e8f0', null, [ac, h('span', null, 'Auto')]));
     const st = h('span', 'margin-left:6px;color:#9ae6b4;font-size:11px', autoMsg); st.id = 'rr-st'; p.appendChild(st);
     const hb = b('–', hide(true)); hb.title = 'Hide the panel (Alt+Shift+R brings it back). Auto keeps working.'; p.appendChild(hb);

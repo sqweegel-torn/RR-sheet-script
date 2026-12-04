@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Ravens Reach → Sheet (manual, read-only)
 // @namespace    rr-tracker
-// @version      4.1
+// @version      4.2
 // @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you. New in 3.20+: it can also keep a copy of the game's own responses that already reach your browser (passive, read-only) so details no longer need to be expanded. 4.1: records nothing about other players and nothing about the clan or raids (closed list of own and game-wide calls), no page-text report; chat and private messages are never stored.
 // @match        https://ravensreach.online/*
 // @updateURL    https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
@@ -24,6 +24,7 @@
  *    included, then click "Scan page". The script reads the text on screen, works out which page it is, and shows
  *    a preview. Only when you press "Send to sheet" does anything leave the page — to YOUR Apps Script URL.
  *  - It never clicks buttons in the game. Your game login/cookies are never read or sent.
+ *  - 4.2: the WebSocket constructor is no longer wrapped at all (its messages were never recorded anyway). Only fetch and XMLHttpRequest are listened to, and the menu switch "Pause recording" (reload to unhook) removes even that.
  *  - 4.1: clan and raid data are no longer read at all (game calls, the My Clan page and the clan log are ignored). Only your own data, game-wide data and the market remain.
  *  - 4.0 (after Dev Log #13, 4 Dec): the script no longer records anything about other players. Only a closed list of game calls is kept; other players' profiles, combat targets, rankings, forums, trades and the clan roster are ignored. The page report (text of every page you open) was removed, and screens that show other players are never read.
  *  - 3.23: a slow upload (more than a minute) is no longer reported as a failure; the script asks the receiver whether the save finished.
@@ -174,21 +175,6 @@ const RRAPI = (function () {
           return os.apply(this, arguments);
         };
         XO.open.__rr = true;
-      }
-    } catch (e) { }
-    try {
-      const OW = W.WebSocket;
-      if (typeof OW === 'function' && !OW.__rr) {
-        const NW = function (url, protocols) {
-          const ws = protocols === undefined ? new OW(url) : new OW(url, protocols);
-          try {
-            ws.addEventListener('message', ev => { try { if (typeof ev.data === 'string' && wsCount < MAXWS * 50) { wsCount++; add('WS', String(url).replace(/^ws/i, 'http'), 0, 'application/json', ev.data); } } catch (e) { } });
-          } catch (e) { }
-          return ws;
-        };
-        NW.prototype = OW.prototype; NW.__rr = true;
-        ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED'].forEach(k => { try { NW[k] = OW[k]; } catch (e) { } });
-        W.WebSocket = (typeof exportFunction === 'function') ? exportFunction(NW, W) : NW;
       }
     } catch (e) { }
   }

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Ravens Reach → Sheet (manual, read-only)
 // @namespace    rr-tracker
-// @version      4.0
-// @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you. New in 3.20+: it can also keep a copy of the game's own responses that already reach your browser (passive, read-only) so details no longer need to be expanded. 4.0: records nothing about other players (closed list of own/game-wide/clan-raid calls), no page-text report; chat and private messages are never stored.
+// @version      4.1
+// @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you. New in 3.20+: it can also keep a copy of the game's own responses that already reach your browser (passive, read-only) so details no longer need to be expanded. 4.1: records nothing about other players and nothing about the clan or raids (closed list of own and game-wide calls), no page-text report; chat and private messages are never stored.
 // @match        https://ravensreach.online/*
 // @updateURL    https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
 // @downloadURL  https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
@@ -24,7 +24,8 @@
  *    included, then click "Scan page". The script reads the text on screen, works out which page it is, and shows
  *    a preview. Only when you press "Send to sheet" does anything leave the page — to YOUR Apps Script URL.
  *  - It never clicks buttons in the game. Your game login/cookies are never read or sent.
- *  - 4.0 (after Dev Log #13, 4 Dec): the script no longer records anything about other players. Only a closed list of game calls is kept (yours, game-wide data, your clan raid); other players' profiles, combat targets, rankings, forums, trades and the clan roster are ignored. The page report (text of every page you open) was removed, and screens that show other players are never read.
+ *  - 4.1: clan and raid data are no longer read at all (game calls, the My Clan page and the clan log are ignored). Only your own data, game-wide data and the market remain.
+ *  - 4.0 (after Dev Log #13, 4 Dec): the script no longer records anything about other players. Only a closed list of game calls is kept; other players' profiles, combat targets, rankings, forums, trades and the clan roster are ignored. The page report (text of every page you open) was removed, and screens that show other players are never read.
  *  - 3.23: a slow upload (more than a minute) is no longer reported as a failure; the script asks the receiver whether the save finished.
  *  - 3.22: a page report (what is on each page you open: headings, tables, buttons, text) is kept the same way, and with "Auto" ticked the API copy + page report are uploaded by themselves every few minutes (only when new). Chat, messages, settings and account areas are never stored: only their shape.
  *  - API recorder (3.20/3.21): from page load it only LISTENS to what the game's own page already receives from its own server
@@ -41,9 +42,9 @@ const RRAPI = (function () {
   const BADKEY = /token|secret|passw|auth|session|cookie|csrf|xsrf|jwt|api[_-]?key|e-?mail|^ip$/i;
   // Private areas (chat, messages, account…): only the SHAPE is recorded (key names, counts), never the content. WebSocket messages likewise.
   const PRIVATE = /chat|messag|inbox|conversation|notif|(^|[./])dm([./]|$)|auth|account|billing|payment|mail|invite|friend|block|passw|setting/i;
-  // 4.0: ONLY these game calls are kept: your own data, game-wide data (items, recipes, places, shops) and your clan's raid. Everything else the page
+  // 4.0: ONLY these game calls are kept: your own data and game-wide data (items, recipes, places, shops). Everything else the page
   // receives (other players' profiles, combat targets and their scores, rankings, forums, trades, chat…) is ignored on the spot: not stored, not sent.
-  const ALLOW = /^(bars\.get|session\.(tick|slowTick)|server\.info|gate\.status|profiles\.(mine|personal|blessings|myMilestones)|inventory\.(overview|metrics)|activities\.(list|run)|activityLog\.(list|recent)|crafting\.(list|craft)|scouting\.(overview|depart)|sparring\.(overview|train)|farming\.farm|hunts\.(current|past)|shaman\.(rituals|stock|sellable|collections)|saga\.overview|events\.calendar|market\.overview|runeMarket\.overview|clans\.(overview|departure)|plunder\.(panel|fight|gather))$/;
+  const ALLOW = /^(bars\.get|session\.(tick|slowTick)|server\.info|gate\.status|profiles\.(mine|personal|blessings|myMilestones)|inventory\.(overview|metrics)|activities\.(list|run)|activityLog\.(list|recent)|crafting\.(list|craft)|scouting\.(overview|depart)|sparring\.(overview|train)|farming\.farm|hunts\.(current|past)|shaman\.(rituals|stock|sellable|collections)|saga\.overview|events\.calendar|market\.overview|runeMarket\.overview)$/;
   const OTHERKEY = /^(sellerId|sellerName|seller|ownerId|ownerName|craftedByPlayerId|craftedByName|foundByPlayerId|foundByName)$/;
   let ME = String(GM_getValue('rr_player', '') || '').toLowerCase();
   function dropKeys(v, d) {                       // removes the names of other players from item and listing objects
@@ -58,7 +59,6 @@ const RRAPI = (function () {
       let d = key ? holder[key] : holder;
       if (d && d.json !== undefined && key) { holder = d; key = 'json'; d = holder.json; }
       if (name === 'profiles.mine' || name === 'profiles.personal') { if (d && typeof d.username === 'string') { ME = d.username.toLowerCase(); } }
-      if (name === 'clans.overview' && d && typeof d === 'object') { delete d.roster; delete d.applications; delete d.members; }
       if (name === 'hunts.past' && Array.isArray(d)) d.forEach(h => { if (h && Array.isArray(h.payouts)) h.payouts = ME ? h.payouts.filter(x => String(x && x.username || '').toLowerCase() === ME) : []; });
       dropKeys(d, 0);
     } catch (e) { }
@@ -507,13 +507,6 @@ function rrMain() {
       else if ((x = m.match(/^The (.+?) broke away and escaped/))) e = { type: 'hunt_escape', what: x[1], silver: 0, items: [] };
       else if ((x = m.match(/^The (.+?) beat the hunting party/))) e = { type: 'hunt_loss', what: x[1], silver: 0, items: [] };
       else if ((x = m.match(/^(\S+) sent you (\d+)x (.+?)\.?$/))) e = { type: 'transfer', what: x[3], silver: 0, from: x[1], items: [{ name: x[3], qty: Number(x[2]) }] };
-      else if (/brought back/i.test(m) && /raid/i.test(m)) {   // "The raid on the Spoils Chest from X brought back 4,996 Silver, 18× Cloudsylt, …"
-        const sp = /from (.+?) brought back (.+?)\.?$/i.exec(m), parts = sp ? sp[2].split(/,\s+/) : [], items = [];
-        let silver = 0;
-        parts.forEach(x => { const q = /^([\d,]+)\s*(?:×|x)?\s+(.+)$/.exec(x.trim()); if (!q) return; if (/^silver$/i.test(q[2])) silver = num(q[1]); else items.push({ name: q[2], qty: num(q[1]) }); });
-        e = { type: 'raid', what: 'Raid spoils · ' + (sp ? sp[1] : '?'), silver, items };
-      }
-      else if (/raid/i.test(m)) e = { type: 'raid', what: m.slice(0, 160), silver: 0, items: [] };   // raid notices: format not known yet, stored as text
       if (!e) continue;
       e.at = at; const k = at + e.type + e.what + (e.from || '') + e.silver + JSON.stringify(e.items);
       if (!seen[k]) { seen[k] = 1; out.push(e); }
@@ -624,105 +617,6 @@ function rrMain() {
     }
     return out;
   }
-  // Clan → Raids tab: "RAID LOCATIONS", then per location: name, duration ("30 minutes"), description.
-  function parseRaidLocations(lines) {
-    const a = lines.findIndex(l => /^raid locations$/i.test(l.trim()));
-    if (a < 0) return null;
-    const out = [];
-    for (let i = a + 1; i + 2 < lines.length; i++) {
-      const d = /^(\d+)\s*(minutes?|mins?|hours?|hrs?|h)$/i.exec(lines[i + 1] || '');
-      if (!d || /^chat$/i.test(lines[i])) continue;
-      out.push({ name: lines[i], minutes: +d[1] * (/^h/i.test(d[2]) ? 60 : 1), description: lines[i + 2] });
-      i += 2;
-    }
-    return out.length ? out : null;
-  }
-  // Clan → Raids tab while a raid is on: "<Location> / 1:27:15 / PREPARING", "Favor Earned in 33 Attacks", then the nodes (name, rewards, and "Attack 0/3" when it can be attacked), then "FEED".
-  function parseRaid(lines) {
-    const L = lines.map(x => x.trim()).filter(Boolean);
-    const iF = L.findIndex(l => /^feed$/i.test(l));
-    let iS = L.findIndex((l, i) => i < iF && /^\d+:\d{2}(:\d{2})?$/.test(L[i - 1] || '') && /^[A-Za-z ]{4,20}$/.test(l) && l === l.toUpperCase());
-    const iL = L.findIndex(l => /^last raid$/i.test(l));    // after the raid: "LAST RAID / Location / Victory / MEDIUM / Favor Earned / nodes … FEED" and no timer
-    if (iF < 0 || (iS < 2 && !(iL >= 0 && iL + 3 < iF))) return null;
-    const out = iS >= 2 ? { location: L[iS - 2], status: L[iS], timeLeft: L[iS - 1], favorAttacks: null, nodes: [], feed: [] }
-      : { location: L[iL + 1], status: L[iL + 3], outcome: L[iL + 2], finished: true, timeLeft: '', favorAttacks: null, nodes: [], feed: [] };
-    if (iS < 2) iS = iL + 3;
-    let i = iS + 1;
-    const fa = /^favor earned(?: in (\d+) attacks?)?$/i.exec(L[i] || ''); if (fa) { if (fa[1]) out.favorAttacks = +fa[1]; i++; }
-    const FR = /^(\d+)\s*\/\s*(\d+)$/;
-    while (i + 1 < iF) {
-      const node = { name: L[i], rewards: L[i + 1].split(/\s*,\s*/).filter(Boolean), attacks: null, state: '' };
-      i += 2;
-      // a node shows "Attack 2/5" (defenders left), "Pillage 32/50" (looting), "Pillaged", or nothing at all (still locked)
-      if (/^attack$/i.test(L[i] || '') && FR.test(L[i + 1] || '')) { const m = FR.exec(L[i + 1]); node.attacks = { done: +m[1], need: +m[2] }; node.state = 'Attack ' + m[1] + '/' + m[2]; i += 2; }
-      else if (/^pillage$/i.test(L[i] || '') && FR.test(L[i + 1] || '')) { node.state = 'Pillage ' + L[i + 1].replace(/\s+/g, ''); i += 2; }
-      else if (/^pillaged$/i.test(L[i] || '')) { node.state = 'Pillaged'; i++; }
-      else if (FR.test(L[i] || '')) { node.state = L[i].replace(/\s+/g, ''); i++; }
-      out.nodes.push(node);
-    }
-    if (out.nodes.length) out.nodes[out.nodes.length - 1].champion = true;
-    for (let j = iF + 1; j + 1 < L.length; j++) {
-      if (/^chat$/i.test(L[j])) break;
-      const age = /^(\d+)\s*([smhd])$/i.exec(L[j + 1] || '');
-      if (!age) continue;
-      const mult = { s: 1 / 60, m: 1, h: 60, d: 1440 }[age[2].toLowerCase()];
-      out.feed.push({ text: L[j], minutesAgo: Math.round(+age[1] * mult) });
-      j++;
-    }
-    const en = parseRaidEnemies(L, iF);
-    if (en.length) out.enemies = en;
-    if (en.pillage) out.pillage = en.pillage;
-    if (en.defenders) out.defenders = en.defenders;
-    const c = out.feed.filter(x => /called the raid/i.test(x.text)).pop();
-    if (c) { out.calledBy = c.text.replace(/\s+called the raid.*$/i, ''); out.calledMinutesAgo = c.minutesAgo; }
-    return out.nodes.length ? out : null;
-  }
-  // Opened node under the feed ("Load more" then node name, rewards, Defenders 0 / 3, "Farmhand 1 / 466 / 466 / Attack / 25" …): the defenders' health and attack, which are fixed numbers worth knowing.
-  function parseRaidEnemies(L, from) {
-    const out = [], lm = L.findIndex((l, i) => i > from && /^load more$/i.test(l));
-    if (lm < 0 || !L[lm + 1]) return out;
-    const node = L[lm + 1], HP = /^([\d,]+)\s*\/\s*([\d,]+)$/;
-    let champ = false;
-    for (let i = lm + 2; i < L.length; i++) {
-      if (/^(chat|pillaged?)$/i.test(L[i])) { const pm = /^pillaged?$/i.test(L[i]) ? HP.exec(L[i + 1] || '') : null; if (pm) out.pillage = { node, done: num(pm[1]), need: num(pm[2]) }; break; }
-      if (/^(defenders|champion)$/i.test(L[i])) { champ = /^champion$/i.test(L[i]); const dm = HP.exec(L[i + 1] || ''); if (dm) { out.defenders = { node, done: num(dm[1]), need: num(dm[2]) }; i++; } continue; }
-      const m = HP.exec(L[i + 1] || '');
-      if (m && !HP.test(L[i]) && !/^attack$/i.test(L[i])) {
-        const atk = /^attack$/i.test(L[i + 2] || '') && /^[\d,]+$/.test(L[i + 3] || '') ? num(L[i + 3]) : null;
-        out.push({ node, name: L[i], hp: num(m[2]), attack: atk, champion: champ });
-      }
-    }
-    return out;
-  }
-  // Clan → Raids → RECENT RAIDS: per finished raid "Location / 02/12/26 / Victory / DURATION 13:52 / FAVOR 150 / CHAMPION SLAIN BY x / SPOILS … / Attacks Assists Courage" then one row per clan member (name + 3 numbers).
-  function parseRecentRaids(lines) {
-    const L = lines.map(x => x.trim()).filter(Boolean), D = /^(\d{1,2})\/(\d{1,2})\/(\d{2})$/, a = L.findIndex(l => /^recent raids$/i.test(l));
-    if (a < 0) return null;
-    const out = [], p2 = n => ('0' + n).slice(-2);
-    for (let i = a + 1; i < L.length; i++) {
-      if (/^chat$/i.test(L[i])) break;
-      const m = D.exec(L[i + 1] || '');
-      if (!m || D.test(L[i])) continue;
-      const r = { location: L[i], date: '20' + m[3] + '-' + p2(m[2]) + '-' + p2(m[1]), outcome: L[i + 2] || '', players: [] };
-      let j = i + 3;
-      for (; j < L.length; j++) {
-        const t = L[j];
-        if (/^chat$/i.test(t)) break;
-        if (/^duration$/i.test(t)) { r.duration = L[++j]; continue; }
-        if (/^favor$/i.test(t)) { r.favor = num(L[++j]); continue; }
-        if (/^champion slain by$/i.test(t)) { r.champion = L[++j]; continue; }
-        if (/^spoils$/i.test(t)) { const sp = []; while (j + 1 < L.length && !/^attacks$/i.test(L[j + 1]) && !/^chat$/i.test(L[j + 1]) && !D.test(L[j + 2] || '')) sp.push(L[++j]); const it = []; for (let k = 0; k < sp.length; k++) { const one = /^(.+?)\s*[×x]\s*([\d,]+)$/.exec(sp[k]), two = /^[×x]?\s*([\d,]+)$/.exec(sp[k + 1] || ''); if (one && !/^[\d,]+$/.test(one[1])) it.push(/^silver$/i.test(one[1].trim()) ? one[2] + ' Silver' : one[2] + '× ' + one[1].trim()); else if (two && !/^[×x]?\s*[\d,]+$/.test(sp[k])) { it.push(/^silver$/i.test(sp[k]) ? two[1] + ' Silver' : two[1] + '× ' + sp[k]); k++; } } r.spoils = it.length ? it.join(', ') : sp.join(' '); continue; }
-        if (/^attacks$/i.test(t) && /^assists$/i.test(L[j + 1] || '') && /^courage$/i.test(L[j + 2] || '')) {
-          j += 3;
-          while (j + 3 < L.length + 0 && !isNum(L[j]) && isNum(L[j + 1]) && isNum(L[j + 2]) && isNum(L[j + 3])) { r.players.push({ name: L[j], attacks: num(L[j + 1]), assists: num(L[j + 2]), courage: num(L[j + 3]) }); j += 4; }
-          j--; break;
-        }
-        if (D.test(L[j + 1] || '') && !D.test(t)) { j--; break; }   // next raid starts here
-      }
-      out.push(r); i = j;
-    }
-    return out.length ? out : null;
-  }
   // Market (Buy tab): "Name qty price View" for stackable items; equipment is "Name stat stat price Buy Sold by X" (stats ignored, seller never kept).
   function parseMarket(lines) {
     const i0 = lines.findIndex(l => /^player listings$/i.test(l));
@@ -767,7 +661,7 @@ function rrMain() {
   }
 
   // 4.0: screens that show OTHER players (profiles, rankings, forums, public clan pages) are never read; the parsers would take their numbers for yours.
-  const FOREIGN = /(^|\/)(players?|users?|u)\/|\/profile\/\d+|\/ranks?(\/|$)|\/forums?(\/|$)|\/search(\/|$)|\/clans?\/\d+/i;
+  const FOREIGN = /(^|\/)(players?|users?|u)\/|\/profile\/\d+|\/ranks?(\/|$)|\/forums?(\/|$)|\/search(\/|$)|\/clans?(\/|$)/i;
   function analyze(allLines, path, force) {
     if (FOREIGN.test(String(path || ''))) return { profile: {}, kinds: [], warnings: ['This screen shows other players, so it is not read.'], skills: null, stats: null, recipes: null, items: null, hasMore: false };
     const { side, main } = splitSidebar(allLines);
@@ -802,28 +696,12 @@ function rrMain() {
       const ev = parseEvents(main);
       if (ev.length) { res.events = ev; res.kinds.push('Notifications · ' + ev.length + ' events'); }
     }
-    const cli = main.findIndex(l => /^clan log$/i.test(l.trim()));   // My Clan page: only the raid lines of the Clan Log are kept (spoils)
-    if (cli >= 0) {
-      const cr = parseEvents(main.slice(cli + 1)).filter(e => e.type === 'raid');
-      if (cr.length) { res.events = (res.events || []).concat(cr); res.kinds.push('Clan log · ' + cr.length + ' raid lines'); }
-    }
     const gl = parseActivityLog(main);
     if (gl) { if (gl.length) { res.gather = gl; res.kinds.push('Activity Log · ' + gl.length + ' gathering rows with items'); } else res.warnings.push('Activity Log found, but no gathering row is expanded. Click the ▾ on some Fished / Foraged / Logged / Hunted rows (the game only shows items on open rows), then scan again.'); }
     const asc = parseActivityScouts(main);
     if (asc && asc.length) { res.events = (res.events || []).concat(asc); res.kinds.push('Activity Log · ' + asc.length + ' scouting trips'); }
     const sp = parseSparringLog(main);
     if (sp && sp.length) { res.sparring = sp; res.kinds.push('Sparring log · ' + sp.length + ' rows'); }
-    const rl = parseRaidLocations(main);
-    if (rl) { res.raidLocations = rl; res.kinds.push('Raid locations · ' + rl.length); }
-    const rd = parseRaid(main);
-    if (rd) { res.raid = rd; res.kinds.push('Raid · ' + rd.location + ' · ' + rd.status + ' · ' + rd.nodes.length + ' nodes'); }
-    const rr = parseRecentRaids(main);
-    if (rr && res.raid && res.raid.finished && rr[0].location === res.raid.location) {   // the key of that raid, so its timeline can be stored under it
-      res.raid.key = ['raid', rr[0].date, rr[0].location, rr[0].duration || '', rr[0].champion || ''].join('|');
-      res.raid.outcome = rr[0].outcome || res.raid.outcome;
-    }
-    if (res.raid && res.raid.finished && main.some(l => /^load more$/i.test(l.trim()))) res.warnings.push('The raid feed has a “Load more” button. Click it (in the game) until the feed is complete (down to “called the raid”), then scan again — the whole timeline of the raid is stored.');
-    if (rr) { res.recentRaids = rr; res.kinds.push('Recent raids · ' + rr.length + ' (' + rr.reduce((n, x) => n + x.players.length, 0) + ' player rows)'); }
     const mk = parseMarket(main);
     if (mk && mk.length) { res.market = mk; res.kinds.push('Market · ' + mk.length + ' listings'); }
     const hu = parseHunts(main);
@@ -887,9 +765,6 @@ function rrMain() {
     if (res.blessings) p.blessings = res.blessings;
     if (res.accessories) p.accessories = res.accessories;
     if (res.sparring) p.sparring = res.sparring;
-    if (res.raidLocations) p.raidLocations = res.raidLocations;
-    if (res.raid) p.raid = res.raid;
-    if (res.recentRaids) p.recentRaids = res.recentRaids;
     return p;
   }
   // </parser>
@@ -972,9 +847,6 @@ function rrMain() {
     if (res.accessories) { out.push('', 'ACCESSORIES'); res.accessories.forEach(a => out.push(a.name + '   [' + a.effect + ']')); }
     if (res.blessings) { out.push('', 'BLESSINGS'); res.blessings.forEach(b => out.push((b.group + ' — ' + b.name + '                        ').slice(0, 34) + b.value)); }
     if (res.sparring) { out.push('', 'SPARRING LOG (' + res.sparring.length + ' rows)'); res.sparring.forEach(x => out.push(x.at.slice(5, 16).replace('T', ' ') + '  vs ' + x.opponent + '  ' + x.sessions + ' sessions  ' + x.gains.map(g => g.stat + ' +' + g.gain).join(', '))); }
-    if (res.raidLocations) { out.push('', 'RAID LOCATIONS'); res.raidLocations.forEach(r => out.push(r.name + '  ' + r.minutes + ' min  ' + r.description)); }
-    if (res.recentRaids) { out.push('', 'RECENT RAIDS'); res.recentRaids.forEach(r => out.push(r.date + '  ' + r.location + ' · ' + r.outcome + (r.duration ? ' · ' + r.duration : '') + (r.favor != null ? ' · favor ' + r.favor : '') + ' · ' + r.players.length + ' players')); }
-    if (res.raid) { const r = res.raid; out.push('', 'RAID  ' + r.location + ' · ' + r.status + ' · ' + r.timeLeft + (r.favorAttacks != null ? ' · favor in ' + r.favorAttacks + ' attacks' : '')); r.nodes.forEach(n => out.push((n.champion ? '★ ' : '  ') + n.name + (n.state ? '  ' + n.state : '') + '  → ' + n.rewards.join(', '))); (r.enemies || []).forEach(e => out.push('   open node ' + e.node + ': ' + (e.champion ? 'champion ' : '') + e.name + ' health ' + e.hp + (e.attack != null ? ', attack ' + e.attack : ''))); if (r.defenders) out.push('   open node ' + r.defenders.node + ': defenders ' + r.defenders.done + '/' + r.defenders.need); if (r.pillage) out.push('   open node ' + r.pillage.node + ': pillaged ' + r.pillage.done + '/' + r.pillage.need); r.feed.slice(0, 8).forEach(x => out.push('   feed: ' + x.text + ' (' + x.minutesAgo + ' min ago)')); }
     if (res.toolTiers) { out.push('', 'TOOL TIERS (from the Toolset panel)'); Object.keys(res.toolTiers).forEach(k => out.push((k + '              ').slice(0, 15) + 'T' + res.toolTiers[k])); }
     if (res.events) { out.push('', 'EVENTS (' + res.events.length + ')'); res.events.slice(0, 60).forEach(e => out.push(e.at.slice(5, 16).replace('T', ' ') + '  ' + e.type + '  ' + e.what + (e.silver ? '  ' + e.silver + ' silver' : '') + (e.items.length ? '  ' + e.items.map(i => i.qty + '× ' + i.name).join(', ') : ''))); }
     if (res.gather) { out.push('', 'GATHERING (' + res.gather.length + ' rows)'); res.gather.slice(0, 60).forEach(g => out.push(g.at.slice(5, 16).replace('T', ' ') + '  ' + g.skill + '  courage ' + g.courage + '  ' + (g.items.length ? g.items.map(i => i.qty + '× ' + i.name).join(', ') : 'nothing found'))); }
@@ -1066,7 +938,7 @@ function rrMain() {
       }
       const row = h('div', 'margin-top:6px');
       const b = (t, fn, st) => { const x = h('button', st || S.btn, t); x.onclick = fn; row.appendChild(x); return x; };
-      const canSend = player && (res.skills || res.stats || res.recipes || res.items || res.equipment || res.toolTiers || res.toolCap || res.homestead || res.blessings || res.sparring || res.raidLocations || res.raid || res.recentRaids || res.events || res.hunts || res.gather || res.market || (res.profile && res.profile.level != null));
+      const canSend = player && (res.skills || res.stats || res.recipes || res.items || res.equipment || res.toolTiers || res.toolCap || res.homestead || res.blessings || res.sparring || res.events || res.hunts || res.gather || res.market || (res.profile && res.profile.level != null));
       const sb = b('Send to sheet', () => {
         sb.disabled = true;
         const pl = buildPayload(res, player);
@@ -1097,7 +969,7 @@ function rrMain() {
     const res = analyze(readPage(false), location.pathname, '');
     const player = (res.profile && res.profile.name) || get(K.player);
     if (res.profile && res.profile.name) lastPlayer = res.profile.name;
-    if (!player || !(res.skills || res.stats || res.recipes || res.items || res.equipment || res.toolTiers || res.toolCap || res.homestead || res.blessings || res.sparring || res.raidLocations || res.raid || res.recentRaids || res.events || res.hunts || res.gather || res.market)) { setMsg(player ? 'Auto: nothing to read on this page' : 'Auto: player name not found (⚙)'); return; }
+    if (!player || !(res.skills || res.stats || res.recipes || res.items || res.equipment || res.toolTiers || res.toolCap || res.homestead || res.blessings || res.sparring || res.events || res.hunts || res.gather || res.market)) { setMsg(player ? 'Auto: nothing to read on this page' : 'Auto: player name not found (⚙)'); return; }
     const pl = buildPayload(res, player), sig = JSON.stringify(Object.assign({}, pl, { capturedAt: 0, page: 0 }));
     if (sig === lastSig) return;
     const wait = 10000 - (Date.now() - lastAt);

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Ravens Reach → Sheet (manual, read-only)
 // @namespace    rr-tracker
-// @version      4.4
-// @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you. New in 3.20+: it can also keep a copy of the game's own responses that already reach your browser (passive, read-only) so details no longer need to be expanded. 4.4: new look (compact bar, settings form, cleaner windows and notices) and faster saving checks. 4.3: a small “Team” button shows what you two need (open Needs, missing materials, item requests from your partner) read from YOUR sheet; it only shows it on your screen. 4.1: records nothing about other players and nothing about the clan or raids (closed list of own and game-wide calls), no page-text report; chat and private messages are never stored.
+// @version      4.5
+// @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you. New in 3.20+: it can also keep a copy of the game's own responses that already reach your browser (passive, read-only) so details no longer need to be expanded. 4.5: windows can be dragged by their title and remember where you left them. 4.4: new look (compact bar, settings form, cleaner windows and notices) and faster saving checks. 4.3: a small “Team” button shows what you two need (open Needs, missing materials, item requests from your partner) read from YOUR sheet; it only shows it on your screen. 4.1: records nothing about other players and nothing about the clan or raids (closed list of own and game-wide calls), no page-text report; chat and private messages are never stored.
 // @match        https://ravensreach.online/*
 // @updateURL    https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
 // @downloadURL  https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
@@ -1136,6 +1136,35 @@ function rrMain() {
   setInterval(() => { if (!document.hidden && get(K.url) && get(K.token) && !get(K.noteam, false)) refreshTeam(true); }, 5 * 60 * 1000);
   setTimeout(() => { if (get(K.url) && get(K.token) && !get(K.noteam, false)) refreshTeam(true); }, 8000);
 
+
+  // ---- Movable windows (4.5): drag any window (Team, Scan, API, Settings) by its top strip; the place is remembered.
+  (function movable() {
+    const KEY = 'rr_modalpos';
+    function place(m, x, y) {
+      const w = m.offsetWidth, hh = m.offsetHeight;
+      x = Math.max(8 - w + 80, Math.min(innerWidth - 80, x)); y = Math.max(0, Math.min(innerHeight - 40, y));
+      m.style.transform = 'none'; m.style.left = x + 'px'; m.style.top = y + 'px';
+    }
+    function attach(m) {
+      if (m.__rrmv) return; m.__rrmv = 1;
+      let pos = null; try { pos = JSON.parse(get(KEY, 'null')); } catch (e) { }
+      if (pos && typeof pos.x === 'number') place(m, pos.x, pos.y);
+      let d = null;
+      m.addEventListener('pointerdown', e => {
+        if (e.button !== 0 || e.target.closest('button,input,select,textarea,a,label,pre')) return;
+        const r = m.getBoundingClientRect(); if (e.clientY - r.top > 46) return;     // only the title strip
+        d = { dx: e.clientX - r.left, dy: e.clientY - r.top }; place(m, r.left, r.top);
+        try { m.setPointerCapture(e.pointerId); } catch (er) { }
+        e.preventDefault();
+      });
+      m.addEventListener('pointermove', e => { if (d) place(m, e.clientX - d.dx, e.clientY - d.dy); });
+      const stop = () => { if (!d) return; d = null; const r = m.getBoundingClientRect(); set(KEY, JSON.stringify({ x: Math.round(r.left), y: Math.round(r.top) })); };
+      m.addEventListener('pointerup', stop); m.addEventListener('pointercancel', stop);
+      m.style.cursor = 'default';
+      const head = m.firstElementChild; if (head) { head.style.cursor = 'move'; head.style.userSelect = 'none'; head.title = head.title || 'Drag to move'; }
+    }
+    new MutationObserver(ms => ms.forEach(r => r.addedNodes.forEach(n => { if (n.id === 'rr-modal') attach(n); }))).observe(document.body, { childList: true });
+  })();
 
   GM_registerMenuCommand('RR → Sheet: settings', settings);
   GM_registerMenuCommand('RR → Sheet: turn the Team box on/off (reload)', () => { set(K.noteam, !get(K.noteam, false)); toast('Team box ' + (get(K.noteam, false) ? 'OFF' : 'ON') + '. Reload the page.'); });

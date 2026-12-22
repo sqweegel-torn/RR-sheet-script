@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Ravens Reach → Sheet (manual, read-only)
 // @namespace    rr-tracker
-// @version      4.3
-// @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you. New in 3.20+: it can also keep a copy of the game's own responses that already reach your browser (passive, read-only) so details no longer need to be expanded. 4.3: a small “Team” button shows what you two need (open Needs, missing materials, item requests from your partner) read from YOUR sheet; it only shows it on your screen. 4.1: records nothing about other players and nothing about the clan or raids (closed list of own and game-wide calls), no page-text report; chat and private messages are never stored.
+// @version      4.4
+// @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you. New in 3.20+: it can also keep a copy of the game's own responses that already reach your browser (passive, read-only) so details no longer need to be expanded. 4.4: new look (compact bar, settings form, cleaner windows and notices) and faster saving checks. 4.3: a small “Team” button shows what you two need (open Needs, missing materials, item requests from your partner) read from YOUR sheet; it only shows it on your screen. 4.1: records nothing about other players and nothing about the clan or raids (closed list of own and game-wide calls), no page-text report; chat and private messages are never stored.
 // @match        https://ravensreach.online/*
 // @updateURL    https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
 // @downloadURL  https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
@@ -756,26 +756,60 @@ function rrMain() {
   // </parser>
 
   // ---------------------------------------------------------------- UI
+  const FONT = "font-family:system-ui,-apple-system,'Segoe UI',Roboto,Arial,sans-serif;";
   const S = {
-    btn: 'font:12px Arial;padding:4px 8px;margin:2px;border:1px solid #4a5568;border-radius:4px;background:#2d3748;color:#fff;cursor:pointer',
-    main: 'font:12px Arial;padding:5px 10px;margin:2px;border:1px solid #dd6b20;border-radius:4px;background:#c05621;color:#fff;cursor:pointer;font-weight:bold',
-    box: 'position:fixed;z-index:2147483647;font:12px Arial;color:#fff;background:#1a202c;border:1px solid #4a5568;border-radius:6px;padding:6px;',
+    btn: FONT + 'font-size:12px;padding:5px 10px;margin:2px;border:1px solid #334155;border-radius:8px;background:#1e293b;color:#e2e8f0;cursor:pointer;transition:background .15s;',
+    main: FONT + 'font-size:12px;padding:5px 12px;margin:2px;border:0;border-radius:8px;background:linear-gradient(135deg,#f97316,#c2410c);color:#fff;cursor:pointer;font-weight:600;',
+    box: FONT + 'position:fixed;z-index:2147483647;font-size:13px;line-height:1.35;color:#e2e8f0;background:rgba(15,23,42,.97);border:1px solid #334155;border-radius:14px;padding:12px 14px;box-shadow:0 10px 30px rgba(0,0,0,.5);',
+    input: FONT + 'font-size:13px;padding:6px 8px;border-radius:8px;border:1px solid #334155;background:#0b1220;color:#f8fafc;outline:none;',
+    chip: FONT + 'display:inline-block;font-size:11px;padding:1px 7px;border-radius:999px;background:#334155;color:#cbd5e1;margin-left:6px;',
   };
+  (function css() {
+    if (document.getElementById('rr-css')) return;
+    const st = document.createElement('style'); st.id = 'rr-css';
+    st.textContent = '#rr-panel button:hover,#rr-modal button:hover{filter:brightness(1.25)}#rr-panel button:disabled,#rr-modal button:disabled{opacity:.45;cursor:default}' +
+      '@keyframes rrpulse{0%,100%{opacity:1}50%{opacity:.35}}.rr-busy{animation:rrpulse 1s infinite}' +
+      '#rr-modal::-webkit-scrollbar{width:8px}#rr-modal::-webkit-scrollbar-thumb{background:#334155;border-radius:8px}' +
+      '#rr-toasts{position:fixed;z-index:2147483647;left:14px;bottom:64px;display:flex;flex-direction:column;gap:8px;max-width:400px;pointer-events:none}';
+    (document.head || document.documentElement).appendChild(st);
+  })();
   function h(tag, style, text, kids) {
     const e = document.createElement(tag); if (style) e.style.cssText = style; if (text != null) e.textContent = text;
     (kids || []).forEach(k => e.appendChild(k)); return e;
   }
   function toast(msg, ms) {
-    const t = h('div', S.box + 'bottom:60px;left:12px;max-width:380px;', msg); t.id = 'rr-toast';
-    document.body.appendChild(t); setTimeout(() => t.remove(), ms || 9000);
+    let box = document.getElementById('rr-toasts');
+    if (!box) { box = h('div'); box.id = 'rr-toasts'; document.body.appendChild(box); }
+    const kind = /✔|saved|connected|copied|asked|done/i.test(msg) ? ['#22c55e', '✔'] : /could not|error|did not|timed out|old version|refused|bad|set the|wrong/i.test(msg) ? ['#ef4444', '!'] : ['#f59e0b', 'i'];
+    const t = h('div', S.box + 'position:relative;pointer-events:auto;padding:9px 12px 9px 14px;border-left:4px solid ' + kind[0] + ';display:flex;gap:9px;align-items:flex-start;transition:opacity .4s');
+    t.appendChild(h('span', 'font-weight:700;color:' + kind[0], kind[1]));
+    t.appendChild(h('span', 'flex:1', msg));
+    const x = h('span', 'cursor:pointer;color:#94a3b8;margin-left:4px', '×'); x.onclick = () => t.remove(); t.appendChild(x);
+    while (box.children.length >= 4) box.firstChild.remove();
+    box.appendChild(t);
+    setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 450); }, ms || 8000);
   }
 
   function settings() {
-    const url = prompt('Your Google Apps Script Web App URL (ends with /exec):', get(K.url));
-    if (url === null) return; set(K.url, url.trim());
-    const tok = prompt('Shared secret (same value as SECRET in the Apps Script):', get(K.token)); if (tok !== null) set(K.token, tok.trim());
-    const pl = prompt('Your player name as in the sheet (optional — the script reads it from the game sidebar; used only if it cannot):', get(K.player)); if (pl !== null) set(K.player, pl.trim());
-    toast('Saved.');
+    const old = document.getElementById('rr-modal'); if (old) old.remove();
+    const modal = h('div', S.box + 'top:10%;left:50%;transform:translateX(-50%);width:420px;'); modal.id = 'rr-modal';
+    modal.appendChild(h('div', 'font-weight:700;font-size:15px;margin-bottom:8px', 'Settings'));
+    const field = (label, key, hint, secret) => {
+      const i = h('input', S.input + 'width:100%;box-sizing:border-box'); i.value = get(key); if (secret) i.type = 'password'; i.autocomplete = 'off';
+      ['keydown', 'keyup', 'keypress'].forEach(ev => i.addEventListener(ev, e => e.stopPropagation()));
+      modal.appendChild(h('div', 'margin-top:8px;font-weight:600', label)); modal.appendChild(i);
+      if (hint) modal.appendChild(h('div', 'color:#94a3b8;font-size:11px;margin-top:2px', hint)); return i;
+    };
+    const url = field('Sheet URL', K.url, 'Your Apps Script web app address (ends with /exec).');
+    const tok = field('Shared secret', K.token, 'Same value as SECRET in the Apps Script. It stays in this browser.', true);
+    const pl = field('Player name', K.player, 'Only used if the script cannot read it from the game sidebar.');
+    const row = h('div', 'margin-top:12px;display:flex;gap:6px;justify-content:flex-end');
+    const mk = (t, fn, st) => { const x = h('button', st || S.btn, t); x.onclick = fn; row.appendChild(x); return x; };
+    const save = () => { set(K.url, url.value.trim()); set(K.token, tok.value.trim()); set(K.player, pl.value.trim()); };
+    mk('Test connection', () => { save(); testConnection(); });
+    mk('Close', () => modal.remove());
+    mk('Save', () => { save(); modal.remove(); toast('Saved ✔'); }, S.main);
+    modal.appendChild(row); document.body.appendChild(modal);
   }
 
   function readPage() {
@@ -791,16 +825,17 @@ function rrMain() {
   }
   function checkUrl() { const u = get(K.url); return u + (u.indexOf('?') > -1 ? '&' : '?') + 'check=1&token=' + encodeURIComponent(get(K.token)); }
   let inflight = false;
+  function setBusy(b) { const d = document.getElementById('rr-dot'); if (d) { d.classList.toggle('rr-busy', !!b); d.style.background = b ? '#f59e0b' : '#22c55e'; d.title = b ? 'Saving to your sheet…' : 'Ready'; } } setBusy(false);
   function check(nonce, onDone, quiet, tries) {
     tries = tries || 0;
     GM_xmlhttpRequest({
       method: 'GET', url: checkUrl(), timeout: 30000,
       onload: r => {
         const x = interpretCheck(r.responseText, r.status, nonce);
-        if (x.retry && tries < 4) { setTimeout(() => check(nonce, onDone, quiet, tries + 1), 5000); return; }   // the receiver may still be busy saving
-        inflight = false; toast(x.msg, quiet ? 4000 : 14000); if (x.ok && onDone) onDone();
+        if (x.retry && tries < 14) { setTimeout(() => check(nonce, onDone, quiet, tries + 1), 1500); return; }   // the receiver may still be busy saving
+        inflight = false; setBusy(false); toast(x.msg, quiet ? 4000 : 14000); if (x.ok && onDone) onDone();
       },
-      onerror: () => { inflight = false; toast('Could not reach the sheet URL.'); }, ontimeout: () => { inflight = false; toast('Sheet timed out.'); },
+      onerror: () => { inflight = false; setBusy(false); toast('Could not reach the sheet URL.'); }, ontimeout: () => { inflight = false; setBusy(false); toast('Sheet timed out.'); },
     });
   }
   function testConnection() { if (!get(K.url)) { toast('Set the Sheet URL first (⚙).'); return; } check(null); }
@@ -808,12 +843,12 @@ function rrMain() {
     if (!get(K.url)) { toast('Set the Sheet URL first (⚙).'); return; }
     payload.token = get(K.token);
     payload.nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
-    inflight = true;
+    inflight = true; setBusy(true);
     GM_xmlhttpRequest({
       method: 'POST', url: get(K.url), headers: { 'Content-Type': 'text/plain;charset=utf-8' }, data: JSON.stringify(payload), timeout: 60000,
       // Whatever the POST answers (often a confusing 405 after Google's redirect), ask the receiver what really happened.
       onload: () => check(payload.nonce, onDone, quiet),
-      onerror: () => { inflight = false; toast('Could not reach the sheet URL.'); },
+      onerror: () => { inflight = false; setBusy(false); toast('Could not reach the sheet URL.'); },
       // A slow save keeps running on Google's side: ask the receiver (by nonce) instead of reporting a failure.
       ontimeout: () => check(payload.nonce, onDone, quiet),
     });
@@ -1025,61 +1060,71 @@ function rrMain() {
   function askText(item, qty) { return 'Do you have any extra ' + item + '?' + (qty > 1 ? ' I need ' + qty + '.' : ''); }
   function openTeam() {
     const old = document.getElementById('rr-modal'); if (old) { old.remove(); return; }
-    const modal = h('div', S.box + 'top:5%;left:50%;transform:translateX(-50%);width:460px;max-height:88%;overflow:auto;'); modal.id = 'rr-modal';
+    const modal = h('div', S.box + 'top:5%;left:50%;transform:translateX(-50%);width:480px;max-height:88%;overflow:auto;'); modal.id = 'rr-modal';
     document.body.appendChild(modal);
-    const sub = t => h('div', 'font-weight:bold;margin:8px 0 3px;color:#fbd38d', t);
-    const small = t => h('div', 'color:#a0aec0;margin:2px 0', t);
+    const card = (title, count, accent) => {
+      const c = h('div', 'margin-top:10px;padding:8px 10px;border-radius:10px;background:#0f172a;border:1px solid #1e293b;border-left:3px solid ' + accent);
+      c.appendChild(h('div', 'font-weight:700;color:' + accent + ';margin-bottom:4px', title + (count != null ? '  ·  ' + count : '')));
+      modal.appendChild(c); return c;
+    };
+    const small = t => h('div', 'color:#94a3b8;margin:2px 0', t);
     const btn = (t, fn, st) => { const x = h('button', st || S.btn, t); x.onclick = fn; return x; };
+    const pill = (t, col) => h('span', S.chip + 'background:' + col + '33;color:' + col, t);
     function paint() {
       modal.textContent = '';
-      modal.appendChild(h('div', 'font-weight:bold;font-size:13px;margin-bottom:2px', 'Team · ' + (team ? team.me + ' & ' + team.other : 'loading…')));
-      if (teamErr) modal.appendChild(h('div', 'color:#feb2b2', teamErr));
+      const top = h('div', 'display:flex;align-items:center;justify-content:space-between');
+      top.appendChild(h('div', 'font-weight:700;font-size:15px', 'Team' + (team ? ' · ' + team.me + ' & ' + team.other : '')));
+      const xb = h('span', 'cursor:pointer;color:#94a3b8;font-size:18px;padding:0 4px', '×'); xb.onclick = () => modal.remove(); top.appendChild(xb);
+      modal.appendChild(top);
+      if (teamErr) modal.appendChild(h('div', 'color:#fca5a5;margin-top:6px', teamErr));
+      if (!team && !teamErr) modal.appendChild(small('loading…'));
       if (team) {
-        modal.appendChild(small('Read from your sheet at ' + team.at + '. Nothing here is sent into the game.'));
-        modal.appendChild(sub('📣 Asked of you (' + team.requests.length + ')'));
-        if (!team.requests.length) modal.appendChild(small('Nothing asked right now.'));
+        modal.appendChild(small('From your sheet · ' + team.at + ' · nothing here is sent into the game'));
+        const rq = card('📣 Asked of you', team.requests.length, '#f87171');
+        if (!team.requests.length) rq.appendChild(small('Nothing asked right now.'));
         team.requests.forEach(x => {
-          const row = h('div', 'margin:3px 0;padding:4px;background:#2d3748;border-radius:4px', null, [h('div', null, x.from + ' asks: ' + x.qty + ' × ' + x.item + (x.note ? ' — ' + x.note : '')), small(x.time)]);
-          row.appendChild(btn('Done', () => closeReq(x, 'done')));
+          const row = h('div', 'margin:4px 0;padding:6px 8px;background:#1e293b;border-radius:8px', null, [h('div', 'font-weight:600', x.from + ' asks: ' + x.qty + ' × ' + x.item + (x.note ? ' — ' + x.note : '')), small(x.time)]);
+          row.appendChild(btn('Done', () => closeReq(x, 'done'), S.main));
           row.appendChild(btn('Can’t', () => closeReq(x, 'declined')));
-          modal.appendChild(row);
+          rq.appendChild(row);
         });
         if (team.sent.length) {
-          modal.appendChild(sub('You asked ' + team.other + ' (' + team.sent.length + ')'));
-          team.sent.forEach(x => modal.appendChild(h('div', 'margin:2px 0', x.qty + ' × ' + x.item + '  ', [btn('Cancel', () => closeReq(x, 'cancelled'))])));
+          const sc = card('You asked ' + team.other, team.sent.length, '#a78bfa');
+          team.sent.forEach(x => sc.appendChild(h('div', 'margin:3px 0', x.qty + ' × ' + x.item + '  ', [btn('Cancel', () => closeReq(x, 'cancelled'))])));
         }
-        modal.appendChild(sub('Needs still open (' + team.needs.length + ')'));
-        if (!team.needs.length) modal.appendChild(small('The Needs tab has nothing open.'));
+        const nd = card('Needs still open', team.needs.length, '#fbbf24');
+        if (!team.needs.length) nd.appendChild(small('The Needs tab has nothing open.'));
+        const KC = { weapon: '#f87171', tool: '#38bdf8', armor: '#a3e635', other: '#94a3b8' };
         ['weapon', 'tool', 'armor', 'other'].forEach(k => team.needs.filter(n => n.kind === k).forEach(n =>
-          modal.appendChild(h('div', 'margin:1px 0', KIND_ICON[k] + ' ' + n.qty + ' × ' + n.item + ' · ' + (n.who || '?') + ' · ' + n.status + (n.progress ? ' · ' + n.progress : '')))));
+          nd.appendChild(h('div', 'margin:3px 0;display:flex;align-items:center;gap:6px', null, [h('span', null, KIND_ICON[k]), h('span', 'font-weight:600', n.qty + ' × ' + n.item), pill(n.who || '?', KC[k]), pill(n.status + (n.progress ? ' · ' + n.progress : ''), '#94a3b8')]))));
         if (team.missing.length) {
-          modal.appendChild(sub('Missing materials (' + team.missing.length + ')'));
-          team.missing.slice(0, 25).forEach(m => modal.appendChild(h('div', 'margin:1px 0', 'need ' + m.missing + ' more ' + m.item + '  (' + m.have + ' / ' + m.needed + ')')));
+          const mc = card('Missing materials', team.missing.length, '#fb923c');
+          team.missing.slice(0, 25).forEach(m => mc.appendChild(h('div', 'margin:2px 0;display:flex;justify-content:space-between', null, [h('span', null, m.item), h('span', 'color:#fdba74', 'need ' + m.missing + ' more  (' + m.have + ' / ' + m.needed + ')')])));
         }
       }
-      modal.appendChild(sub('Check an item'));
-      const inp = h('input', 'width:170px;padding:3px;border-radius:3px;border:1px solid #4a5568;background:#111;color:#fff'); inp.placeholder = 'item name'; inp.id = 'rr-teamitem';
-      const qty = h('input', 'width:46px;padding:3px;margin-left:4px;border-radius:3px;border:1px solid #4a5568;background:#111;color:#fff'); qty.type = 'number'; qty.min = 1; qty.value = 1; qty.title = 'how many';
-      const res = h('div', 'margin:4px 0;color:#e2e8f0'); const acts = h('div', 'margin:2px 0');
+      const ck = card('Check an item', null, '#34d399');
+      const inp = h('input', S.input + 'width:190px'); inp.placeholder = 'item name'; inp.id = 'rr-teamitem';
+      const qty = h('input', S.input + 'width:56px;margin-left:6px'); qty.type = 'number'; qty.min = 1; qty.value = 1; qty.title = 'how many';
+      const res = h('div', 'margin:6px 0;font-weight:600'); const acts = h('div', 'margin:2px 0');
       const name = () => inp.value.trim();
       const q = () => Math.max(1, Math.floor(Number(qty.value) || 1));
       const check = () => {
         if (!name()) return; res.textContent = 'checking…'; acts.textContent = '';
         sheetGet({ stock: name() }, (j, err) => {
           if (!j) { res.textContent = err; return; }
-          const parts = Object.keys(j.counts).map(k => k + ': ' + fmtN(j.counts[k]));
-          res.textContent = (j.exact ? '' : 'Not found exactly. ') + parts.join('   ·   ') + (j.similar.length ? '   (similar: ' + j.similar.join(', ') + ')' : '');
+          res.textContent = '';
+          Object.keys(j.counts).forEach(k => res.appendChild(pill(k + ': ' + fmtN(j.counts[k]), j.counts[k] > 0 ? '#34d399' : '#94a3b8')));
+          if (!j.exact) res.appendChild(h('div', 'color:#fbbf24;font-weight:400;margin-top:3px', 'Not found exactly.' + (j.similar.length ? ' Similar: ' + j.similar.join(', ') : '')));
           acts.appendChild(btn('Copy “ask” text', () => { GM_setClipboard(askText(name(), q())); toast('Copied. Paste it where you want (nothing was sent).', 5000); }));
           if (team) acts.appendChild(btn('Ask ' + team.other, () => {
             send({ type: 'request', player: me(), request: { item: name(), qty: q() } }, () => { toast('Asked ' + team.other + ' in the sheet.', 5000); refreshTeam(true, paint); }, true);
-          }));
+          }, S.main));
         });
       };
-      inp.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') check(); }; inp.onkeyup = e => e.stopPropagation(); inp.onkeypress = e => e.stopPropagation();
-      qty.onkeydown = inp.onkeydown;
-      modal.appendChild(h('div', null, null, [inp, qty, btn('Check', check, S.main)])); modal.appendChild(res); modal.appendChild(acts);
-      const foot = h('div', 'margin-top:8px');
-      foot.appendChild(btn('Refresh', () => refreshTeam(false, paint)));
+      ['keydown', 'keyup', 'keypress'].forEach(ev => { inp.addEventListener(ev, e => { e.stopPropagation(); if (ev === 'keydown' && e.key === 'Enter') check(); }); qty.addEventListener(ev, e => { e.stopPropagation(); if (ev === 'keydown' && e.key === 'Enter') check(); }); });
+      ck.appendChild(h('div', null, null, [inp, qty, btn('Check', check, S.main)])); ck.appendChild(res); ck.appendChild(acts);
+      const foot = h('div', 'margin-top:10px;text-align:right');
+      foot.appendChild(btn('Refresh', () => { teamErr = ''; refreshTeam(false, paint); }));
       foot.appendChild(btn('Close', () => modal.remove()));
       modal.appendChild(foot);
     }
@@ -1099,25 +1144,36 @@ function rrMain() {
   document.addEventListener('keydown', e => { if (e.altKey && e.shiftKey && e.code === 'KeyR') { set(K.hide, !get(K.hide, false)); rebuildPanel(); } });
   function ensurePanel() {
     if (document.getElementById('rr-panel') || !document.body) return;
-    const p = h('div', S.box + 'bottom:12px;left:12px;opacity:.94;'); p.id = 'rr-panel';
+    const p = h('div', S.box + 'bottom:14px;left:14px;padding:6px 8px;border-radius:999px;display:flex;align-items:center;gap:2px;opacity:.96;'); p.id = 'rr-panel';
     const b = (t, fn, st) => { const x = h('button', st || S.btn, t); x.onclick = fn; return x; };
     const hide = v => () => { set(K.hide, v); rebuildPanel(); };
+    const dot = h('span', 'display:inline-block;width:9px;height:9px;border-radius:50%;background:' + (inflight ? '#f59e0b' : '#22c55e') + ';margin:0 6px 0 4px'); dot.id = 'rr-dot'; dot.title = 'Ready';
     if (get(K.hide, false)) {
-      p.style.opacity = '.4'; p.style.padding = '2px';
-      const x = b('RR' + (get(K.auto, false) ? ' ●' : ''), hide(false)); x.title = 'Show the RR→Sheet panel (Alt+Shift+R)'; p.appendChild(x);
+      p.style.opacity = '.45'; p.style.padding = '4px 8px';
+      p.appendChild(dot); const x = b('RR' + (get(K.auto, false) ? ' · auto' : ''), hide(false), S.btn + 'border:0;background:transparent;'); x.title = 'Show the panel (Alt+Shift+R)'; p.appendChild(x);
       document.body.appendChild(p); return;
     }
-    p.appendChild(h('span', 'font-weight:bold;margin:0 4px', 'RR→Sheet'));
-    p.appendChild(b('Scan page', scan, S.main));
-    p.appendChild(b('Test', testConnection));
-    const ab = b('API ' + RRAPI.count() + (RRAPI.on() ? '' : ' ⏸'), openApi); ab.id = 'rr-apibtn'; ab.title = 'Read-only copy of the replies the game page already received. Open it to preview, send to your sheet or copy. With Auto ticked it is uploaded for you every few minutes.'; p.appendChild(ab);
-    p.appendChild(b('⚙', settings));
+    p.appendChild(dot);
+    p.appendChild(h('span', 'font-weight:700;margin-right:6px;letter-spacing:.3px', 'RR'));
+    p.appendChild(b('Scan', scan, S.main));
     if (!get(K.noteam, false)) { const tb = b('Team', openTeam); tb.id = 'rr-teambtn'; tb.title = 'What you two need, read from your sheet. Only shows text here; nothing is sent into the game.'; p.appendChild(tb); setTimeout(teamButton, 0); }
-    const ac = document.createElement('input'); ac.type = 'checkbox'; ac.checked = !!get(K.auto, false);
-    ac.onchange = () => { set(K.auto, ac.checked); if (ac.checked) autoSoon(500); toast(ac.checked ? 'Auto ON: reads the page when it changes and sends new data; the API copy goes out every few minutes.' : 'Auto OFF.'); };
-    p.appendChild(h('label', 'display:inline-flex;align-items:center;gap:3px;margin-left:6px;color:#e2e8f0', null, [ac, h('span', null, 'Auto')]));
-    const st = h('span', 'margin-left:6px;color:#9ae6b4;font-size:11px', autoMsg); st.id = 'rr-st'; p.appendChild(st);
-    const hb = b('–', hide(true)); hb.title = 'Hide the panel (Alt+Shift+R brings it back). Auto keeps working.'; p.appendChild(hb);
+    const more = b('⋯', () => {
+      const old = document.getElementById('rr-menu'); if (old) { old.remove(); return; }
+      const m = h('div', S.box + 'bottom:58px;left:14px;min-width:230px;padding:8px;'); m.id = 'rr-menu';
+      const row = (t, fn, tip) => { const x = h('div', 'padding:7px 10px;border-radius:8px;cursor:pointer', t); x.onmouseenter = () => x.style.background = '#1e293b'; x.onmouseleave = () => x.style.background = ''; x.onclick = () => { m.remove(); fn(); }; if (tip) x.title = tip; m.appendChild(x); return x; };
+      row('Settings', settings);
+      row('Test connection', testConnection);
+      row('API copy · ' + RRAPI.count() + (RRAPI.on() ? '' : ' (paused)'), openApi, 'Read-only copy of the replies the game page already received. Preview, send to your sheet or copy.');
+      const ac = document.createElement('input'); ac.type = 'checkbox'; ac.checked = !!get(K.auto, false); ac.style.marginRight = '8px';
+      const au = h('label', 'display:flex;align-items:center;padding:7px 10px;border-radius:8px;cursor:pointer', null, [ac, h('span', null, 'Auto-send when the page changes')]);
+      ac.onchange = () => { set(K.auto, ac.checked); if (ac.checked) autoSoon(500); toast(ac.checked ? 'Auto ON: reads the page when it changes and sends new data; the API copy goes out every few minutes.' : 'Auto OFF.'); rebuildPanel(); };
+      m.appendChild(au);
+      const st = h('div', 'color:#94a3b8;font-size:11px;padding:4px 10px 2px', autoMsg); st.id = 'rr-st'; m.appendChild(st);
+      row('Hide panel  (Alt+Shift+R)', hide(true));
+      document.body.appendChild(m);
+      setTimeout(() => document.addEventListener('click', function f(e) { if (!m.contains(e.target) && e.target !== more) { m.remove(); document.removeEventListener('click', f); } }), 0);
+    }, S.btn + 'padding:5px 9px');
+    more.title = 'Settings, test, API copy, Auto'; p.appendChild(more);
     document.body.appendChild(p);
   }
   ensurePanel();

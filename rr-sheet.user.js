@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Ravens Reach → Sheet (manual, read-only)
 // @namespace    rr-tracker
-// @version      4.5
-// @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you. New in 3.20+: it can also keep a copy of the game's own responses that already reach your browser (passive, read-only) so details no longer need to be expanded. 4.5: windows can be dragged by their title and remember where you left them. 4.4: new look (compact bar, settings form, cleaner windows and notices) and faster saving checks. 4.3: a small “Team” button shows what you two need (open Needs, missing materials, item requests from your partner) read from YOUR sheet; it only shows it on your screen. 4.1: records nothing about other players and nothing about the clan or raids (closed list of own and game-wide calls), no page-text report; chat and private messages are never stored.
+// @version      4.7
+// @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you. New in 3.20+: it can also keep a copy of the game's own responses that already reach your browser (passive, read-only) so details no longer need to be expanded. 4.7: works on phones (windows fit the screen, bigger touch targets), a setup code moves your settings to another browser, and a missing or unreadable sheet address gives a clear message with a button instead of an error. 4.6: faster Team box: your own actions show at once and save in the background, item checks are answered on the spot, the open-request count refreshes every minute. 4.5: windows can be dragged by their title and remember where you left them. 4.4: new look (compact bar, settings form, cleaner windows and notices) and faster saving checks. 4.3: a small “Team” button shows what you two need (open Needs, missing materials, item requests from your partner) read from YOUR sheet; it only shows it on your screen. 4.1: records nothing about other players and nothing about the clan or raids (closed list of own and game-wide calls), no page-text report; chat and private messages are never stored.
 // @match        https://ravensreach.online/*
 // @updateURL    https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
 // @downloadURL  https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
@@ -760,7 +760,7 @@ function rrMain() {
   const S = {
     btn: FONT + 'font-size:12px;padding:5px 10px;margin:2px;border:1px solid #334155;border-radius:8px;background:#1e293b;color:#e2e8f0;cursor:pointer;transition:background .15s;',
     main: FONT + 'font-size:12px;padding:5px 12px;margin:2px;border:0;border-radius:8px;background:linear-gradient(135deg,#f97316,#c2410c);color:#fff;cursor:pointer;font-weight:600;',
-    box: FONT + 'position:fixed;z-index:2147483647;font-size:13px;line-height:1.35;color:#e2e8f0;background:rgba(15,23,42,.97);border:1px solid #334155;border-radius:14px;padding:12px 14px;box-shadow:0 10px 30px rgba(0,0,0,.5);',
+    box: FONT + 'position:fixed;z-index:2147483647;box-sizing:border-box;font-size:13px;line-height:1.35;color:#e2e8f0;background:rgba(15,23,42,.97);border:1px solid #334155;border-radius:14px;padding:12px 14px;box-shadow:0 10px 30px rgba(0,0,0,.5);',
     input: FONT + 'font-size:13px;padding:6px 8px;border-radius:8px;border:1px solid #334155;background:#0b1220;color:#f8fafc;outline:none;',
     chip: FONT + 'display:inline-block;font-size:11px;padding:1px 7px;border-radius:999px;background:#334155;color:#cbd5e1;margin-left:6px;',
   };
@@ -770,6 +770,8 @@ function rrMain() {
     st.textContent = '#rr-panel button:hover,#rr-modal button:hover{filter:brightness(1.25)}#rr-panel button:disabled,#rr-modal button:disabled{opacity:.45;cursor:default}' +
       '@keyframes rrpulse{0%,100%{opacity:1}50%{opacity:.35}}.rr-busy{animation:rrpulse 1s infinite}' +
       '#rr-modal::-webkit-scrollbar{width:8px}#rr-modal::-webkit-scrollbar-thumb{background:#334155;border-radius:8px}' +
+      '@media (pointer:coarse),(max-width:640px){#rr-panel button,#rr-modal button{min-height:38px;padding:8px 14px!important;font-size:14px!important}#rr-modal input,#rr-modal textarea{font-size:16px!important;min-height:38px;box-sizing:border-box}#rr-modal{max-height:92vh!important}#rr-menu div{padding:12px 12px!important;font-size:15px}#rr-toasts{left:8px;right:8px;max-width:none;bottom:70px}}' +
+      '#rr-modal>*:first-child{touch-action:none}' +
       '#rr-toasts{position:fixed;z-index:2147483647;left:14px;bottom:64px;display:flex;flex-direction:column;gap:8px;max-width:400px;pointer-events:none}';
     (document.head || document.documentElement).appendChild(st);
   })();
@@ -792,7 +794,7 @@ function rrMain() {
 
   function settings() {
     const old = document.getElementById('rr-modal'); if (old) old.remove();
-    const modal = h('div', S.box + 'top:10%;left:50%;transform:translateX(-50%);width:420px;'); modal.id = 'rr-modal';
+    const modal = h('div', S.box + 'top:10%;left:50%;transform:translateX(-50%);width:min(420px,94vw);'); modal.id = 'rr-modal';
     modal.appendChild(h('div', 'font-weight:700;font-size:15px;margin-bottom:8px', 'Settings'));
     const field = (label, key, hint, secret) => {
       const i = h('input', S.input + 'width:100%;box-sizing:border-box'); i.value = get(key); if (secret) i.type = 'password'; i.autocomplete = 'off';
@@ -803,9 +805,21 @@ function rrMain() {
     const url = field('Sheet URL', K.url, 'Your Apps Script web app address (ends with /exec).');
     const tok = field('Shared secret', K.token, 'Same value as SECRET in the Apps Script. It stays in this browser.', true);
     const pl = field('Player name', K.player, 'Only used if the script cannot read it from the game sidebar.');
-    const row = h('div', 'margin-top:12px;display:flex;gap:6px;justify-content:flex-end');
+    modal.appendChild(h('div', 'margin-top:10px;font-weight:600', 'Move these settings to another browser or phone'));
+    const code = h('input', S.input + 'width:100%;box-sizing:border-box'); code.placeholder = 'paste a setup code here'; code.autocomplete = 'off';
+    ['keydown', 'keyup', 'keypress'].forEach(ev => code.addEventListener(ev, e => e.stopPropagation()));
+    modal.appendChild(code);
+    modal.appendChild(h('div', 'color:#94a3b8;font-size:11px;margin-top:2px', 'Copy the code here, paste it on the other device and press “Use code”. It holds your secret: send it only to yourself.'));
+    const row = h('div', 'margin-top:12px;display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap');
     const mk = (t, fn, st) => { const x = h('button', st || S.btn, t); x.onclick = fn; row.appendChild(x); return x; };
     const save = () => { set(K.url, url.value.trim()); set(K.token, tok.value.trim()); set(K.player, pl.value.trim()); };
+    mk('Copy code', () => { save(); GM_setClipboard('RR1:' + btoa(unescape(encodeURIComponent(JSON.stringify({ u: get(K.url), t: get(K.token), p: get(K.player) }))))); toast('Setup code copied ✔'); });
+    mk('Use code', () => {
+      try {
+        const j = JSON.parse(decodeURIComponent(escape(atob(code.value.trim().replace(/^RR1:/, ''))))); if (!j || !j.u) throw 0;
+        url.value = j.u || ''; tok.value = j.t || ''; pl.value = j.p || ''; save(); code.value = ''; toast('Settings loaded ✔');
+      } catch (e) { toast('That code is not valid.'); }
+    });
     mk('Test connection', () => { save(); testConnection(); });
     mk('Close', () => modal.remove());
     mk('Save', () => { save(); modal.remove(); toast('Saved ✔'); }, S.main);
@@ -826,20 +840,20 @@ function rrMain() {
   function checkUrl() { const u = get(K.url); return u + (u.indexOf('?') > -1 ? '&' : '?') + 'check=1&token=' + encodeURIComponent(get(K.token)); }
   let inflight = false;
   function setBusy(b) { const d = document.getElementById('rr-dot'); if (d) { d.classList.toggle('rr-busy', !!b); d.style.background = b ? '#f59e0b' : '#22c55e'; d.title = b ? 'Saving to your sheet…' : 'Ready'; } } setBusy(false);
-  function check(nonce, onDone, quiet, tries) {
+  function check(nonce, onDone, quiet, tries, onFail) {
     tries = tries || 0;
     GM_xmlhttpRequest({
       method: 'GET', url: checkUrl(), timeout: 30000,
       onload: r => {
         const x = interpretCheck(r.responseText, r.status, nonce);
-        if (x.retry && tries < 14) { setTimeout(() => check(nonce, onDone, quiet, tries + 1), 1500); return; }   // the receiver may still be busy saving
-        inflight = false; setBusy(false); toast(x.msg, quiet ? 4000 : 14000); if (x.ok && onDone) onDone();
+        if (x.retry && tries < 14) { setTimeout(() => check(nonce, onDone, quiet, tries + 1, onFail), 1500); return; }   // the receiver may still be busy saving
+        inflight = false; setBusy(false); if (x.ok) { if (!quiet) toast(x.msg, 14000); if (onDone) onDone(); } else if (onFail) onFail(); else toast(x.msg, quiet ? 4000 : 14000);
       },
       onerror: () => { inflight = false; setBusy(false); toast('Could not reach the sheet URL.'); }, ontimeout: () => { inflight = false; setBusy(false); toast('Sheet timed out.'); },
     });
   }
   function testConnection() { if (!get(K.url)) { toast('Set the Sheet URL first (⚙).'); return; } check(null); }
-  function send(payload, onDone, quiet) {
+  function send(payload, onDone, quiet, onFail) {
     if (!get(K.url)) { toast('Set the Sheet URL first (⚙).'); return; }
     payload.token = get(K.token);
     payload.nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
@@ -847,10 +861,10 @@ function rrMain() {
     GM_xmlhttpRequest({
       method: 'POST', url: get(K.url), headers: { 'Content-Type': 'text/plain;charset=utf-8' }, data: JSON.stringify(payload), timeout: 60000,
       // Whatever the POST answers (often a confusing 405 after Google's redirect), ask the receiver what really happened.
-      onload: () => check(payload.nonce, onDone, quiet),
-      onerror: () => { inflight = false; setBusy(false); toast('Could not reach the sheet URL.'); },
+      onload: () => check(payload.nonce, onDone, quiet, 0, onFail),
+      onerror: () => { inflight = false; setBusy(false); if (onFail) onFail(); else toast('Could not reach the sheet URL.'); },
       // A slow save keeps running on Google's side: ask the receiver (by nonce) instead of reporting a failure.
-      ontimeout: () => check(payload.nonce, onDone, quiet),
+      ontimeout: () => check(payload.nonce, onDone, quiet, 0, onFail),
     });
   }
 
@@ -880,7 +894,7 @@ function rrMain() {
   // ---- API recorder window (3.20): preview what the recorder holds, send it to YOUR sheet (tab ApiRaw) or copy it ----
   function openApi() {
     const old = document.getElementById('rr-modal'); if (old) old.remove();
-    const modal = h('div', S.box + 'top:5%;left:50%;transform:translateX(-50%);width:520px;max-height:88%;overflow:auto;'); modal.id = 'rr-modal';
+    const modal = h('div', S.box + 'top:5%;left:50%;transform:translateX(-50%);width:min(520px,94vw);max-height:88%;overflow:auto;'); modal.id = 'rr-modal';
     document.body.appendChild(modal);
     function paint() {
       modal.textContent = '';
@@ -917,7 +931,7 @@ function rrMain() {
   function scan() {
     const old = document.getElementById('rr-modal'); if (old) old.remove();
     let force = '';
-    const modal = h('div', S.box + 'top:5%;left:50%;transform:translateX(-50%);width:480px;max-height:88%;overflow:auto;'); modal.id = 'rr-modal';
+    const modal = h('div', S.box + 'top:5%;left:50%;transform:translateX(-50%);width:min(480px,94vw);max-height:88%;overflow:auto;'); modal.id = 'rr-modal';
     document.body.appendChild(modal);
     let lines = [], res = null, player = '';
     const pick = {};   // open items ticked for the Needs list: name → { on, qty }
@@ -1028,39 +1042,59 @@ function rrMain() {
   const KIND_ICON = { weapon: '⚔', tool: '🔧', armor: '🛡', other: '•' };
   let team = null, teamSeen = {}, teamErr = '';
   function me() { return (typeof lastPlayer !== 'undefined' && lastPlayer) || get(K.player) || ''; }
-  function sheetGet(params, cb) {
-    const u = get(K.url); if (!u || !get(K.token)) { cb(null, 'Set the Sheet URL and secret first (⚙).'); return; }
+  function sheetGet(params, cb, again) {
+    const u = get(K.url); if (!u || !get(K.token)) { cb(null, 'NOSETUP'); return; }
+    if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(u)) { cb(null, 'BADURL'); return; }
     const qs = Object.keys(params).map(k => encodeURIComponent(k) + '=' + encodeURIComponent(params[k])).join('&');
+    const fail = msg => { if (!again) setTimeout(() => sheetGet(params, cb, true), 1500); else cb(null, msg); };   // one quiet retry before any message
     GM_xmlhttpRequest({
       method: 'GET', url: u + (u.indexOf('?') > -1 ? '&' : '?') + qs + '&token=' + encodeURIComponent(get(K.token)), timeout: 30000,
-      onload: r => { let j = null; try { j = JSON.parse(r.responseText); } catch (e) { } if (!j) cb(null, 'The sheet answered something unexpected (is the receiver updated to v3.3?)'); else if (!j.ok) cb(null, j.error || 'error'); else cb(j); },
-      onerror: () => cb(null, 'Could not reach the sheet URL.'), ontimeout: () => cb(null, 'Sheet timed out.'),
+      onload: r => { let j = null; try { j = JSON.parse(r.responseText); } catch (e) { } if (!j) fail('OLD'); else if (!j.ok) cb(null, j.error || 'error'); else cb(j); },
+      onerror: () => fail('NET'), ontimeout: () => fail('NET'),
     });
+  }
+  function friendly(err) {
+    return { NOSETUP: 'Not set up on this browser yet. Open Settings and paste the setup code (or the sheet URL and secret).',
+      BADURL: 'The sheet address looks wrong. It must start with https://script.google.com/ and end with /exec.',
+      OLD: 'The sheet did not answer in the expected way. Update the Apps Script to the latest version and deploy a New version.',
+      NET: 'Could not reach your sheet right now (no connection?). It will try again by itself.' }[err] || err;
   }
   function teamCount() { return team ? team.requests.length + team.needs.length : 0; }
   function teamButton() {
     const e = document.getElementById('rr-teambtn'); if (!e) return;
     const r = team ? team.requests.length : 0, n = team ? team.needs.length : 0;
-    e.textContent = 'Team' + (r ? ' 📣' + r : n ? ' ' + n : '');
+    e.textContent = 'Team' + (r ? ' 📣 ' + r + (r === 1 ? ' request' : ' requests') : n ? ' (' + n + ')' : '');
     e.style.background = r ? '#c53030' : '#2d3748';
   }
   function refreshTeam(quiet, done) {
     const pl = me(); if (!pl) { if (done) done(); return; }
     sheetGet({ alerts: 1, player: pl }, (j, err) => {
-      teamErr = err || '';
+      teamErr = err ? friendly(err) : '';
       if (j) {
         const fresh = (j.requests || []).filter(x => !teamSeen[x.id]);
         if (team && fresh.length) toast('📣 ' + fresh[0].from + ' asks you for ' + fresh[0].qty + ' × ' + fresh[0].item + (fresh.length > 1 ? ' (+' + (fresh.length - 1) + ' more)' : '') + '. Open “Team”.', 12000);
         (j.requests || []).forEach(x => { teamSeen[x.id] = 1; });
         team = j;
       }
-      teamButton(); if (done) done(); else if (!quiet && err) toast(err);
+      teamButton(); if (done) done(); else if (!quiet && err) toast(friendly(err));
     });
+  }
+  const RENAMES = { 'log': 'ashwood', 'birch bark': 'tree bark', 'bog iron': 'bog iron ingot', 'bogsilvr ingot': 'dimsilvr ingot', 'flint felling axe': 'flint fellaxe', 'flint sickle': 'stone sack', 'light leister': 'twig-woven trap' };
+  function localStock(item) {          // answers from the copy of the Inventory tab that came with the alerts: no waiting
+    if (!team || !team.inv) return null;
+    const q = item.trim().toLowerCase(), alt = RENAMES[q] || '', heads = team.inv.heads, counts = {}, similar = [];
+    heads.forEach(k => { counts[k] = 0; }); let exact = false;
+    team.inv.rows.forEach(r => {
+      const low = r[0].toLowerCase();
+      if (low === q || low === alt) { exact = true; heads.forEach((k, i) => { counts[k] += Number(r[1 + i]) || 0; }); }
+      else if (similar.length < 5 && q && low.indexOf(q) >= 0) similar.push(r[0]);
+    });
+    return { exact: exact, counts: counts, similar: similar, item: item.trim() };
   }
   function askText(item, qty) { return 'Do you have any extra ' + item + '?' + (qty > 1 ? ' I need ' + qty + '.' : ''); }
   function openTeam() {
     const old = document.getElementById('rr-modal'); if (old) { old.remove(); return; }
-    const modal = h('div', S.box + 'top:5%;left:50%;transform:translateX(-50%);width:480px;max-height:88%;overflow:auto;'); modal.id = 'rr-modal';
+    const modal = h('div', S.box + 'top:5%;left:50%;transform:translateX(-50%);width:min(480px,94vw);max-height:88%;overflow:auto;'); modal.id = 'rr-modal';
     document.body.appendChild(modal);
     const card = (title, count, accent) => {
       const c = h('div', 'margin-top:10px;padding:8px 10px;border-radius:10px;background:#0f172a;border:1px solid #1e293b;border-left:3px solid ' + accent);
@@ -1076,7 +1110,7 @@ function rrMain() {
       top.appendChild(h('div', 'font-weight:700;font-size:15px', 'Team' + (team ? ' · ' + team.me + ' & ' + team.other : '')));
       const xb = h('span', 'cursor:pointer;color:#94a3b8;font-size:18px;padding:0 4px', '×'); xb.onclick = () => modal.remove(); top.appendChild(xb);
       modal.appendChild(top);
-      if (teamErr) modal.appendChild(h('div', 'color:#fca5a5;margin-top:6px', teamErr));
+      if (teamErr) { const eb = h('div', 'color:#fca5a5;margin-top:6px', teamErr + ' '); eb.appendChild(btn('Settings', settings)); modal.appendChild(eb); }
       if (!team && !teamErr) modal.appendChild(small('loading…'));
       if (team) {
         modal.appendChild(small('From your sheet · ' + team.at + ' · nothing here is sent into the game'));
@@ -1110,16 +1144,22 @@ function rrMain() {
       const q = () => Math.max(1, Math.floor(Number(qty.value) || 1));
       const check = () => {
         if (!name()) return; res.textContent = 'checking…'; acts.textContent = '';
-        sheetGet({ stock: name() }, (j, err) => {
-          if (!j) { res.textContent = err; return; }
+        const loc = localStock(name());
+        const answer = (j, err) => {
+          if (!j) { res.textContent = friendly(err); return; }
           res.textContent = '';
           Object.keys(j.counts).forEach(k => res.appendChild(pill(k + ': ' + fmtN(j.counts[k]), j.counts[k] > 0 ? '#34d399' : '#94a3b8')));
           if (!j.exact) res.appendChild(h('div', 'color:#fbbf24;font-weight:400;margin-top:3px', 'Not found exactly.' + (j.similar.length ? ' Similar: ' + j.similar.join(', ') : '')));
           acts.appendChild(btn('Copy “ask” text', () => { GM_setClipboard(askText(name(), q())); toast('Copied. Paste it where you want (nothing was sent).', 5000); }));
           if (team) acts.appendChild(btn('Ask ' + team.other, () => {
-            send({ type: 'request', player: me(), request: { item: name(), qty: q() } }, () => { toast('Asked ' + team.other + ' in the sheet.', 5000); refreshTeam(true, paint); }, true);
+            const mine = { id: 'tmp' + Date.now(), from: team.me, to: team.other, item: name(), qty: q(), time: 'now', note: '' };
+            team.sent.push(mine); toast('Asked ' + team.other + ' ✔  (saving to the sheet in the background)', 5000); paint();   // shown at once; saved behind the scenes
+            send({ type: 'request', player: me(), request: { item: mine.item, qty: mine.qty } }, () => refreshTeam(true, paint), true, () => {
+              team.sent = team.sent.filter(x => x !== mine); paint(); toast('Could not save the request to the sheet. Try again.');
+            });
           }, S.main));
-        });
+        };
+        if (loc) answer(loc); else sheetGet({ stock: name() }, answer);
       };
       ['keydown', 'keyup', 'keypress'].forEach(ev => { inp.addEventListener(ev, e => { e.stopPropagation(); if (ev === 'keydown' && e.key === 'Enter') check(); }); qty.addEventListener(ev, e => { e.stopPropagation(); if (ev === 'keydown' && e.key === 'Enter') check(); }); });
       ck.appendChild(h('div', null, null, [inp, qty, btn('Check', check, S.main)])); ck.appendChild(res); ck.appendChild(acts);
@@ -1129,11 +1169,14 @@ function rrMain() {
       modal.appendChild(foot);
     }
     function closeReq(x, status) {
-      send({ type: 'request', player: me(), requestClose: { id: x.id, status: status } }, () => refreshTeam(true, paint), true);
+      const keepR = team.requests.slice(), keepS = team.sent.slice();
+      team.requests = team.requests.filter(r => r !== x); team.sent = team.sent.filter(r => r !== x); teamButton(); paint();   // gone at once; saved behind the scenes
+      if (String(x.id).indexOf('tmp') === 0) return;    // not saved yet: the earlier save will be cancelled by the next refresh
+      send({ type: 'request', player: me(), requestClose: { id: x.id, status: status } }, () => refreshTeam(true, paint), true, () => { team.requests = keepR; team.sent = keepS; teamButton(); paint(); toast('Could not save that to the sheet. Try again.'); });
     }
     paint(); refreshTeam(false, paint);
   }
-  setInterval(() => { if (!document.hidden && get(K.url) && get(K.token) && !get(K.noteam, false)) refreshTeam(true); }, 5 * 60 * 1000);
+  setInterval(() => { if (!document.hidden && get(K.url) && get(K.token) && !get(K.noteam, false)) refreshTeam(true); }, 60 * 1000);
   setTimeout(() => { if (get(K.url) && get(K.token) && !get(K.noteam, false)) refreshTeam(true); }, 8000);
 
 

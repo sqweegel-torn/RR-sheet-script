@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Ravens Reach → Sheet (manual, read-only)
 // @namespace    rr-tracker
-// @version      4.2
-// @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you. New in 3.20+: it can also keep a copy of the game's own responses that already reach your browser (passive, read-only) so details no longer need to be expanded. 4.1: records nothing about other players and nothing about the clan or raids (closed list of own and game-wide calls), no page-text report; chat and private messages are never stored.
+// @version      4.3
+// @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you. New in 3.20+: it can also keep a copy of the game's own responses that already reach your browser (passive, read-only) so details no longer need to be expanded. 4.3: a small “Team” button shows what you two need (open Needs, missing materials, item requests from your partner) read from YOUR sheet; it only shows it on your screen. 4.1: records nothing about other players and nothing about the clan or raids (closed list of own and game-wide calls), no page-text report; chat and private messages are never stored.
 // @match        https://ravensreach.online/*
 // @updateURL    https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
 // @downloadURL  https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
@@ -194,7 +194,7 @@ const RRAPI = (function () {
 
 function rrMain() {
   'use strict';
-  const K = { url: 'rr_url', token: 'rr_token', player: 'rr_player', auto: 'rr_auto', hide: 'rr_hide' };
+  const K = { url: 'rr_url', token: 'rr_token', player: 'rr_player', auto: 'rr_auto', hide: 'rr_hide', noteam: 'rr_noteam' };
   const get = (k, d = '') => GM_getValue(k, d);
   const set = (k, v) => GM_setValue(k, v);
 
@@ -988,7 +988,112 @@ function rrMain() {
   }
   setInterval(autoApi, +get('rr_api_tick', 15000));
 
+  // ---- Team box (4.3): shows what YOU TWO need, read from YOUR sheet (open Needs, what is missing, item requests between you and your partner).
+  // It only reads from your own Apps Script and shows text in this panel. It never sends anything into the game, never writes in chat, never clicks.
+  const KIND_ICON = { weapon: '⚔', tool: '🔧', armor: '🛡', other: '•' };
+  let team = null, teamSeen = {}, teamErr = '';
+  function me() { return (typeof lastPlayer !== 'undefined' && lastPlayer) || get(K.player) || ''; }
+  function sheetGet(params, cb) {
+    const u = get(K.url); if (!u || !get(K.token)) { cb(null, 'Set the Sheet URL and secret first (⚙).'); return; }
+    const qs = Object.keys(params).map(k => encodeURIComponent(k) + '=' + encodeURIComponent(params[k])).join('&');
+    GM_xmlhttpRequest({
+      method: 'GET', url: u + (u.indexOf('?') > -1 ? '&' : '?') + qs + '&token=' + encodeURIComponent(get(K.token)), timeout: 30000,
+      onload: r => { let j = null; try { j = JSON.parse(r.responseText); } catch (e) { } if (!j) cb(null, 'The sheet answered something unexpected (is the receiver updated to v3.3?)'); else if (!j.ok) cb(null, j.error || 'error'); else cb(j); },
+      onerror: () => cb(null, 'Could not reach the sheet URL.'), ontimeout: () => cb(null, 'Sheet timed out.'),
+    });
+  }
+  function teamCount() { return team ? team.requests.length + team.needs.length : 0; }
+  function teamButton() {
+    const e = document.getElementById('rr-teambtn'); if (!e) return;
+    const r = team ? team.requests.length : 0, n = team ? team.needs.length : 0;
+    e.textContent = 'Team' + (r ? ' 📣' + r : n ? ' ' + n : '');
+    e.style.background = r ? '#c53030' : '#2d3748';
+  }
+  function refreshTeam(quiet, done) {
+    const pl = me(); if (!pl) { if (done) done(); return; }
+    sheetGet({ alerts: 1, player: pl }, (j, err) => {
+      teamErr = err || '';
+      if (j) {
+        const fresh = (j.requests || []).filter(x => !teamSeen[x.id]);
+        if (team && fresh.length) toast('📣 ' + fresh[0].from + ' asks you for ' + fresh[0].qty + ' × ' + fresh[0].item + (fresh.length > 1 ? ' (+' + (fresh.length - 1) + ' more)' : '') + '. Open “Team”.', 12000);
+        (j.requests || []).forEach(x => { teamSeen[x.id] = 1; });
+        team = j;
+      }
+      teamButton(); if (done) done(); else if (!quiet && err) toast(err);
+    });
+  }
+  function askText(item, qty) { return 'Do you have any extra ' + item + '?' + (qty > 1 ? ' I need ' + qty + '.' : ''); }
+  function openTeam() {
+    const old = document.getElementById('rr-modal'); if (old) { old.remove(); return; }
+    const modal = h('div', S.box + 'top:5%;left:50%;transform:translateX(-50%);width:460px;max-height:88%;overflow:auto;'); modal.id = 'rr-modal';
+    document.body.appendChild(modal);
+    const sub = t => h('div', 'font-weight:bold;margin:8px 0 3px;color:#fbd38d', t);
+    const small = t => h('div', 'color:#a0aec0;margin:2px 0', t);
+    const btn = (t, fn, st) => { const x = h('button', st || S.btn, t); x.onclick = fn; return x; };
+    function paint() {
+      modal.textContent = '';
+      modal.appendChild(h('div', 'font-weight:bold;font-size:13px;margin-bottom:2px', 'Team · ' + (team ? team.me + ' & ' + team.other : 'loading…')));
+      if (teamErr) modal.appendChild(h('div', 'color:#feb2b2', teamErr));
+      if (team) {
+        modal.appendChild(small('Read from your sheet at ' + team.at + '. Nothing here is sent into the game.'));
+        modal.appendChild(sub('📣 Asked of you (' + team.requests.length + ')'));
+        if (!team.requests.length) modal.appendChild(small('Nothing asked right now.'));
+        team.requests.forEach(x => {
+          const row = h('div', 'margin:3px 0;padding:4px;background:#2d3748;border-radius:4px', null, [h('div', null, x.from + ' asks: ' + x.qty + ' × ' + x.item + (x.note ? ' — ' + x.note : '')), small(x.time)]);
+          row.appendChild(btn('Done', () => closeReq(x, 'done')));
+          row.appendChild(btn('Can’t', () => closeReq(x, 'declined')));
+          modal.appendChild(row);
+        });
+        if (team.sent.length) {
+          modal.appendChild(sub('You asked ' + team.other + ' (' + team.sent.length + ')'));
+          team.sent.forEach(x => modal.appendChild(h('div', 'margin:2px 0', x.qty + ' × ' + x.item + '  ', [btn('Cancel', () => closeReq(x, 'cancelled'))])));
+        }
+        modal.appendChild(sub('Needs still open (' + team.needs.length + ')'));
+        if (!team.needs.length) modal.appendChild(small('The Needs tab has nothing open.'));
+        ['weapon', 'tool', 'armor', 'other'].forEach(k => team.needs.filter(n => n.kind === k).forEach(n =>
+          modal.appendChild(h('div', 'margin:1px 0', KIND_ICON[k] + ' ' + n.qty + ' × ' + n.item + ' · ' + (n.who || '?') + ' · ' + n.status + (n.progress ? ' · ' + n.progress : '')))));
+        if (team.missing.length) {
+          modal.appendChild(sub('Missing materials (' + team.missing.length + ')'));
+          team.missing.slice(0, 25).forEach(m => modal.appendChild(h('div', 'margin:1px 0', 'need ' + m.missing + ' more ' + m.item + '  (' + m.have + ' / ' + m.needed + ')')));
+        }
+      }
+      modal.appendChild(sub('Check an item'));
+      const inp = h('input', 'width:170px;padding:3px;border-radius:3px;border:1px solid #4a5568;background:#111;color:#fff'); inp.placeholder = 'item name'; inp.id = 'rr-teamitem';
+      const qty = h('input', 'width:46px;padding:3px;margin-left:4px;border-radius:3px;border:1px solid #4a5568;background:#111;color:#fff'); qty.type = 'number'; qty.min = 1; qty.value = 1; qty.title = 'how many';
+      const res = h('div', 'margin:4px 0;color:#e2e8f0'); const acts = h('div', 'margin:2px 0');
+      const name = () => inp.value.trim();
+      const q = () => Math.max(1, Math.floor(Number(qty.value) || 1));
+      const check = () => {
+        if (!name()) return; res.textContent = 'checking…'; acts.textContent = '';
+        sheetGet({ stock: name() }, (j, err) => {
+          if (!j) { res.textContent = err; return; }
+          const parts = Object.keys(j.counts).map(k => k + ': ' + fmtN(j.counts[k]));
+          res.textContent = (j.exact ? '' : 'Not found exactly. ') + parts.join('   ·   ') + (j.similar.length ? '   (similar: ' + j.similar.join(', ') + ')' : '');
+          acts.appendChild(btn('Copy “ask” text', () => { GM_setClipboard(askText(name(), q())); toast('Copied. Paste it where you want (nothing was sent).', 5000); }));
+          if (team) acts.appendChild(btn('Ask ' + team.other, () => {
+            send({ type: 'request', player: me(), request: { item: name(), qty: q() } }, () => { toast('Asked ' + team.other + ' in the sheet.', 5000); refreshTeam(true, paint); }, true);
+          }));
+        });
+      };
+      inp.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') check(); }; inp.onkeyup = e => e.stopPropagation(); inp.onkeypress = e => e.stopPropagation();
+      qty.onkeydown = inp.onkeydown;
+      modal.appendChild(h('div', null, null, [inp, qty, btn('Check', check, S.main)])); modal.appendChild(res); modal.appendChild(acts);
+      const foot = h('div', 'margin-top:8px');
+      foot.appendChild(btn('Refresh', () => refreshTeam(false, paint)));
+      foot.appendChild(btn('Close', () => modal.remove()));
+      modal.appendChild(foot);
+    }
+    function closeReq(x, status) {
+      send({ type: 'request', player: me(), requestClose: { id: x.id, status: status } }, () => refreshTeam(true, paint), true);
+    }
+    paint(); refreshTeam(false, paint);
+  }
+  setInterval(() => { if (!document.hidden && get(K.url) && get(K.token) && !get(K.noteam, false)) refreshTeam(true); }, 5 * 60 * 1000);
+  setTimeout(() => { if (get(K.url) && get(K.token) && !get(K.noteam, false)) refreshTeam(true); }, 8000);
+
+
   GM_registerMenuCommand('RR → Sheet: settings', settings);
+  GM_registerMenuCommand('RR → Sheet: turn the Team box on/off (reload)', () => { set(K.noteam, !get(K.noteam, false)); toast('Team box ' + (get(K.noteam, false) ? 'OFF' : 'ON') + '. Reload the page.'); });
 
   function rebuildPanel() { const o = document.getElementById('rr-panel'); if (o) o.remove(); ensurePanel(); }
   document.addEventListener('keydown', e => { if (e.altKey && e.shiftKey && e.code === 'KeyR') { set(K.hide, !get(K.hide, false)); rebuildPanel(); } });
@@ -1007,6 +1112,7 @@ function rrMain() {
     p.appendChild(b('Test', testConnection));
     const ab = b('API ' + RRAPI.count() + (RRAPI.on() ? '' : ' ⏸'), openApi); ab.id = 'rr-apibtn'; ab.title = 'Read-only copy of the replies the game page already received. Open it to preview, send to your sheet or copy. With Auto ticked it is uploaded for you every few minutes.'; p.appendChild(ab);
     p.appendChild(b('⚙', settings));
+    if (!get(K.noteam, false)) { const tb = b('Team', openTeam); tb.id = 'rr-teambtn'; tb.title = 'What you two need, read from your sheet. Only shows text here; nothing is sent into the game.'; p.appendChild(tb); setTimeout(teamButton, 0); }
     const ac = document.createElement('input'); ac.type = 'checkbox'; ac.checked = !!get(K.auto, false);
     ac.onchange = () => { set(K.auto, ac.checked); if (ac.checked) autoSoon(500); toast(ac.checked ? 'Auto ON: reads the page when it changes and sends new data; the API copy goes out every few minutes.' : 'Auto OFF.'); };
     p.appendChild(h('label', 'display:inline-flex;align-items:center;gap:3px;margin-left:6px;color:#e2e8f0', null, [ac, h('span', null, 'Auto')]));

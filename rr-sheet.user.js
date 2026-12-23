@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Ravens Reach → Sheet (manual, read-only)
 // @namespace    rr-tracker
-// @version      4.7
-// @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you. New in 3.20+: it can also keep a copy of the game's own responses that already reach your browser (passive, read-only) so details no longer need to be expanded. 4.7: works on phones (windows fit the screen, bigger touch targets), a setup code moves your settings to another browser, and a missing or unreadable sheet address gives a clear message with a button instead of an error. 4.6: faster Team box: your own actions show at once and save in the background, item checks are answered on the spot, the open-request count refreshes every minute. 4.5: windows can be dragged by their title and remember where you left them. 4.4: new look (compact bar, settings form, cleaner windows and notices) and faster saving checks. 4.3: a small “Team” button shows what you two need (open Needs, missing materials, item requests from your partner) read from YOUR sheet; it only shows it on your screen. 4.1: records nothing about other players and nothing about the clan or raids (closed list of own and game-wide calls), no page-text report; chat and private messages are never stored.
+// @version      4.8
+// @description  One click: reads what is ALREADY on your screen (activities, sparring stats, recipes, inventory, sidebar profile) and sends it to your own Google Sheet. Never contacts the game, never clicks or acts for you. New in 3.20+: it can also keep a copy of the game's own responses that already reach your browser (passive, read-only) so details no longer need to be expanded. 4.8: talks to your sheet without cookies first (a phone signed into several Google accounts got “HTTP 404”), falls back to cookies by itself, and the error now shows the first words the sheet answered. 4.7: works on phones (windows fit the screen, bigger touch targets), a setup code moves your settings to another browser, and a missing or unreadable sheet address gives a clear message with a button instead of an error. 4.6: faster Team box: your own actions show at once and save in the background, item checks are answered on the spot, the open-request count refreshes every minute. 4.5: windows can be dragged by their title and remember where you left them. 4.4: new look (compact bar, settings form, cleaner windows and notices) and faster saving checks. 4.3: a small “Team” button shows what you two need (open Needs, missing materials, item requests from your partner) read from YOUR sheet; it only shows it on your screen. 4.1: records nothing about other players and nothing about the clan or raids (closed list of own and game-wide calls), no page-text report; chat and private messages are never stored.
 // @match        https://ravensreach.online/*
 // @updateURL    https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
 // @downloadURL  https://raw.githubusercontent.com/sqweegel-torn/RR-sheet-script/main/rr-sheet.user.js
@@ -717,10 +717,27 @@ function rrMain() {
     return res;
   }
 
+  // All calls to YOUR sheet go through here. First without cookies (anonymous): a browser signed into several Google accounts
+  // can get "HTTP 404" from an /exec address that is open to everyone. If that does not give a JSON answer, it tries once with cookies
+  // and remembers which way worked.
+  function gmx(opts) {
+    const mode = get('rr_mode', 'anon'), flip = mode === 'anon' ? 'cred' : 'anon';
+    const run = (m, o) => GM_xmlhttpRequest(Object.assign({}, o, { anonymous: m === 'anon' }));
+    if (opts.method !== 'GET') { run(mode, opts); return; }
+    const first = Object.assign({}, opts, {
+      onload: r => {
+        let ok = false; try { JSON.parse(r.responseText); ok = true; } catch (e) { }
+        if (ok) { opts.onload(r); return; }
+        run(flip, Object.assign({}, opts, { onload: r2 => { let ok2 = false; try { JSON.parse(r2.responseText); ok2 = true; } catch (e) { } if (ok2) set('rr_mode', flip); opts.onload(ok2 ? r2 : r); } }));
+      },
+    });
+    run(mode, first);
+  }
+
   // Reads the receiver's "last import" record and turns it into a message. nonce === null means plain connection test.
   function interpretCheck(resText, status, nonce) {
     let j = null; try { j = JSON.parse(resText); } catch (e) {}
-    if (!j) return { ok: false, msg: 'Could not read the receiver (HTTP ' + status + '). Open the /exec URL in a browser: it must show {"ok":true,...}.' };
+    if (!j) return { ok: false, msg: 'Could not read the receiver (HTTP ' + status + '). Open the /exec URL in a browser: it must show {"ok":true,...}. The sheet said: “' + String(resText || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 90) + '”' };
     if (!j.ok) return { ok: false, msg: 'Receiver says: ' + j.error + '. Check the secret in ⚙ and SECRET in the Apps Script (they must be identical).' };
     if (!('last' in j)) return { ok: false, msg: 'Your Apps Script is the OLD version. In Apps Script: Deploy → Manage deployments → ✏ Edit → Version: New version → Deploy.' };
     if (j.version != null && j.version < 3) return { ok: false, msg: 'Your Apps Script is version ' + j.version + '. Paste the new apps_script_Code.gs, then Deploy → Manage deployments → ✏ → New version → Deploy.' };
@@ -842,7 +859,7 @@ function rrMain() {
   function setBusy(b) { const d = document.getElementById('rr-dot'); if (d) { d.classList.toggle('rr-busy', !!b); d.style.background = b ? '#f59e0b' : '#22c55e'; d.title = b ? 'Saving to your sheet…' : 'Ready'; } } setBusy(false);
   function check(nonce, onDone, quiet, tries, onFail) {
     tries = tries || 0;
-    GM_xmlhttpRequest({
+    gmx({
       method: 'GET', url: checkUrl(), timeout: 30000,
       onload: r => {
         const x = interpretCheck(r.responseText, r.status, nonce);
@@ -858,7 +875,7 @@ function rrMain() {
     payload.token = get(K.token);
     payload.nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
     inflight = true; setBusy(true);
-    GM_xmlhttpRequest({
+    gmx({
       method: 'POST', url: get(K.url), headers: { 'Content-Type': 'text/plain;charset=utf-8' }, data: JSON.stringify(payload), timeout: 60000,
       // Whatever the POST answers (often a confusing 405 after Google's redirect), ask the receiver what really happened.
       onload: () => check(payload.nonce, onDone, quiet, 0, onFail),
@@ -1047,7 +1064,7 @@ function rrMain() {
     if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(u)) { cb(null, 'BADURL'); return; }
     const qs = Object.keys(params).map(k => encodeURIComponent(k) + '=' + encodeURIComponent(params[k])).join('&');
     const fail = msg => { if (!again) setTimeout(() => sheetGet(params, cb, true), 1500); else cb(null, msg); };   // one quiet retry before any message
-    GM_xmlhttpRequest({
+    gmx({
       method: 'GET', url: u + (u.indexOf('?') > -1 ? '&' : '?') + qs + '&token=' + encodeURIComponent(get(K.token)), timeout: 30000,
       onload: r => { let j = null; try { j = JSON.parse(r.responseText); } catch (e) { } if (!j) fail('OLD'); else if (!j.ok) cb(null, j.error || 'error'); else cb(j); },
       onerror: () => fail('NET'), ontimeout: () => fail('NET'),
